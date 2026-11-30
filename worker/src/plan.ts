@@ -1,7 +1,8 @@
 /**
  * The account's plan for the day, one for every Mac. Time blocks are set for chosen dates; every
  * other day follows the daily limit (the limit itself stays in `budget_version`, so past days keep
- * theirs). On a block date only the blocks count. Times are minutes past local midnight on each
+ * theirs). `blocks_are` says what a date's blocks mean: time off (the default; every day follows the
+ * limit and the screen is covered inside a block) or time to work (on a block date only the blocks count). Times are minutes past local midnight on each
  * Mac's own clock, and a block is `[start, end]`, so the stored plan stays a few hundred bytes.
  *
  * `command` is only a script's file name: the Mac runs it from its own commands folder, so the
@@ -31,6 +32,8 @@ export interface MacShutdown {
 }
 
 export interface DayPlan extends MacShutdown {
+  /** What the blocks mean: "off" is time off (the default), "work" is time to work. A plan saved without it reads "off". */
+  blocks_are: "off" | "work";
   /** Soonest first, no date twice. */
   dates: DatedBlocks[];
   /** Outside the blocks, on a block date: cover the screen, or leave it alone. */
@@ -50,6 +53,7 @@ export interface ShutdownSchedule {
 }
 
 export const DEFAULT_PLAN: DayPlan = {
+  blocks_are: "off",
   dates: [],
   outside: "pause",
   shutdown: "off",
@@ -66,7 +70,8 @@ const OFF: MacShutdown = { shutdown: "off", at: null, delay_minutes: 0, command:
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** More Macs than anyone owns, so a request naming many is refused rather than half done. */
 export const MAX_DEVICES_PER_REQUEST = 50;
-export const MAX_BLOCKS = 8;
+/** Twelve, so eight blocks of work still fit as the time off around them. */
+export const MAX_BLOCKS = 12;
 /** More dates than a plan needs ahead; a save with more is refused. */
 export const MAX_DATES = 60;
 const DAY_MINUTES = 24 * 60;
@@ -125,6 +130,8 @@ export function readDayPlan(value: unknown): DayPlan | "invalid" {
   if (!dates) return "invalid";
   const outside = record.outside ?? "pause";
   if (outside !== "pause" && outside !== "none") return "invalid";
+  const blocksAre = record.blocks_are === undefined ? "off" : record.blocks_are;
+  if (blocksAre !== "off" && blocksAre !== "work") return "invalid";
   const own = readShutdown(record);
   if (own === "invalid") return "invalid";
   const scope = record.scope ?? "all";
@@ -142,7 +149,7 @@ export function readDayPlan(value: unknown): DayPlan | "invalid" {
       if (entry.shutdown !== "off") each[deviceId] = entry;
     }
   }
-  return { dates, outside, ...own, scope, each };
+  return { blocks_are: blocksAre, dates, outside, ...own, scope, each };
 }
 
 /** A shutdown's four fields, or "invalid". Only what the way of shutting down uses is kept. */
@@ -178,6 +185,32 @@ export function blocksOn(plan: DayPlan, day: string): Block[] {
   return plan.dates.find((entry) => entry.day === day)?.blocks ?? [];
 }
 
+/** The stretches of the day outside `blocks` (in order, not overlapping): what a block of work leaves as time off, and the other way round. */
+export function gapsOf(blocks: Block[]): Block[] {
+  const gaps: Block[] = [];
+  let from = 0;
+  for (const [start, end] of blocks) {
+    if (start > from) gaps.push([from, start]);
+    from = end;
+  }
+  if (from < DAY_MINUTES) gaps.push([from, DAY_MINUTES]);
+  return gaps;
+}
+
+/** The dates with each date's blocks swapped for the gaps between them; a date left with no gap is dropped. */
+function flipDates(dates: DatedBlocks[]): DatedBlocks[] {
+  return dates.map(({ day, blocks }) => ({ day, blocks: gapsOf(blocks) })).filter((entry) => entry.blocks.length > 0);
+}
+
+/**
+ * The plan as Macs before time off read it: without `blocks_are`, and time off sent as the work
+ * blocks around it. A plan of work blocks goes as it is.
+ */
+export function planForOldMacs(plan: DayPlan): Omit<DayPlan, "blocks_are"> {
+  const { blocks_are, ...rest } = plan;
+  return blocks_are === "off" ? { ...rest, dates: flipDates(plan.dates) } : rest;
+}
+
 /** The day before a "YYYY-MM-DD" day. */
 function dayBefore(day: string): string {
   const date = new Date(`${day}T12:00:00Z`);
@@ -209,7 +242,8 @@ export function legacyShutdown(plan: DayPlan, day: string, deviceId?: string): S
     case "time":
       return { when: "time", after: clock(own.at ?? 0), delay_minutes: 0, command };
     case "plan_end": {
-      const blocks = blocksOn(plan, day);
+      // In time off every day follows the limit, block date or not.
+      const blocks = plan.blocks_are === "off" ? [] : blocksOn(plan, day);
       if (blocks.length === 0) return { when: "limit", after: null, delay_minutes: own.delay_minutes, command };
       return { when: "time", after: clock(Math.min(blocks[blocks.length - 1][1], DAY_MINUTES - 1)), delay_minutes: 0, command };
     }
@@ -227,7 +261,14 @@ export function legacyShutdown(plan: DayPlan, day: string, deviceId?: string): S
 export function migrateDayPlan(stored: unknown, today: string): DayPlan | "invalid" {
   if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return "invalid";
   const record = stored as Record<string, unknown>;
-  if (!("mode" in record) && Array.isArray(record.dates)) return readDayPlan(record);
+  if (!("mode" in record) && Array.isArray(record.dates)) {
+    // Saved before time off: the work blocks become the gaps between them, and the plan says so.
+    if (record.blocks_are === undefined) {
+      const asSaved = readDayPlan({ ...record, blocks_are: "work" });
+      return asSaved === "invalid" ? asSaved : { ...asSaved, blocks_are: "off", dates: flipDates(asSaved.dates) };
+    }
+    return readDayPlan(record);
+  }
   const shutdownOf = (entry: Record<string, unknown>) => ({
     ...entry,
     shutdown: entry.shutdown === "limit" || entry.shutdown === "last_block" ? "plan_end" : entry.shutdown,
@@ -235,7 +276,7 @@ export function migrateDayPlan(stored: unknown, today: string): DayPlan | "inval
   const dates: DatedBlocks[] = [];
   const own = record.today as Record<string, unknown> | null | undefined;
   if (own && typeof own === "object" && typeof own.day === "string" && own.day >= today && Array.isArray(own.blocks) && own.blocks.length > 0) {
-    dates.push({ day: own.day, blocks: own.blocks as Block[] });
+    dates.push(...flipDates([{ day: own.day, blocks: own.blocks as Block[] }]));
   }
   const each: Record<string, unknown> = {};
   if (record.each && typeof record.each === "object" && !Array.isArray(record.each)) {
@@ -244,5 +285,5 @@ export function migrateDayPlan(stored: unknown, today: string): DayPlan | "inval
     }
   }
   const { mode: _mode, weekdays: _weekdays, weekends: _weekends, today: _today, ...rest } = record;
-  return readDayPlan({ ...shutdownOf(rest), dates, each });
+  return readDayPlan({ ...shutdownOf(rest), dates, each, blocks_are: "off" });
 }

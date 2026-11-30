@@ -1,19 +1,22 @@
-// The account's devices, and shutting Macs down now: one, or several picked together. Nothing is
-// asked of a Mac until the dialog's button is pressed. The daily shutdown is part of the day plan.
+// The account's devices, and shutting computers down now: one, or several picked together. Nothing is
+// asked of a computer until the dialog's button is pressed. The daily shutdown is part of the day plan.
 import { $, AuthError, api, clock, deviceBook, el, handleFailure, onSignOut, swatch, ago } from "./core.js";
 import { setPlanDevices } from "./plan.js";
 import { openDialog } from "./dialog.js";
 
 const ERRORS = {
-  bad_device_ids: "Pick between 1 and 50 Macs.",
+  bad_device_ids: "Pick between 1 and 50 computers.",
   no_such_device: "That device is no longer on the account.",
-  revoked: "That Mac is signed out. Log in on it first.",
-  not_supported: "Only a Mac can shut down from here.",
+  revoked: "That computer is signed out. Log in on it first.",
+  not_supported: "Only a Mac or a Linux computer can shut down from here.",
 };
+
+/** The computers that can shut down from here, by the platform they enrolled with. */
+const PLATFORM_NAMES = { macos: "Mac", linux: "Linux" };
 
 /** Device rows by id. They are kept across syncs and updated in place. */
 const rows = new Map();
-/** Macs picked to shut down together. */
+/** Computers picked to shut down together. */
 const selected = new Set();
 
 onSignOut(() => {
@@ -32,10 +35,10 @@ function failure(error, doing) {
 }
 
 function canShutDown(entry) {
-  return !entry.revoked && entry.platform === "macos";
+  return !entry.revoked && PLATFORM_NAMES[entry.platform] !== undefined;
 }
 
-/** A running Mac checks in every minute, or every five while someone is at it, and is marked seen at most once a minute. */
+/** A running computer checks in every minute, or every five while someone is at it, and is marked seen at most once a minute. */
 function presence(ms) {
   if (ms == null) return { on: false, text: null };
   const minutes = (Date.now() - ms) / 60_000;
@@ -75,7 +78,7 @@ function deviceRow(id) {
     const shutdown = entry.shutdown;
     const parts = [];
     if (shutdown?.state === "pending") {
-      parts.push(el("span", "", `Shutdown asked at ${clock(shutdown.requested_at_ms)}. It runs when this Mac next checks in.`));
+      parts.push(el("span", "", `Shutdown asked at ${clock(shutdown.requested_at_ms)}. It runs when this computer next checks in.`));
       const cancel = el("button", "btn", "Cancel Shutdown");
       cancel.type = "button";
       cancel.addEventListener("click", () => withdraw(cancel));
@@ -84,7 +87,7 @@ function deviceRow(id) {
       return;
     }
     // The Mac acknowledges before it acts, so this says the order arrived, not that it powered off.
-    if (shutdown?.state === "delivered") parts.push(el("span", "", `Shutdown sent to this Mac at ${clock(shutdown.delivered_at_ms)}.`));
+    if (shutdown?.state === "delivered") parts.push(el("span", "", `Shutdown sent to this computer at ${clock(shutdown.delivered_at_ms)}.`));
     if (shutdown?.state === "failed") parts.push(el("span", "", `Shutdown at ${clock(shutdown.delivered_at_ms)} did not go through (${shutdown.result.slice("failed:".length)}).`));
     const ask = el("button", "btn destructive", "Shut Down…");
     ask.type = "button";
@@ -119,7 +122,7 @@ function deviceRow(id) {
     try {
       const answer = await api(`/v1/devices/${id}/shutdown`, { method: "DELETE" });
       row.entry.shutdown = answer.shutdown;
-      status.textContent = answer.shutdown?.state === "delivered" ? "Too late to cancel: the Mac already has it." : "";
+      status.textContent = answer.shutdown?.state === "delivered" ? "Too late to cancel: the computer already has it." : "";
       update(row.entry);
     } catch (error) {
       status.textContent = failure(error, "cancel the shutdown");
@@ -140,7 +143,7 @@ function deviceRow(id) {
     dot.hidden = entry.revoked;
     dot.classList.toggle("on", seen.on);
     dot.title = seen.on ? "On now" : "Not on now";
-    const facts = [entry.platform === "macos" ? "Mac" : entry.platform];
+    const facts = [PLATFORM_NAMES[entry.platform] ?? entry.platform];
     if (entry.revoked) facts.push("signed out");
     else facts.push(...[seen.text, ago(entry.last_upload_at_ms)].filter(Boolean));
     meta.textContent = facts.join(", ");
@@ -171,7 +174,7 @@ function syncSelection() {
   const able = [...rows.values()].filter((row) => canShutDown(row.entry())).length;
   const count = selected.size;
   $("device-bulk").hidden = count === 0;
-  $("bulk-count").textContent = count === 1 ? "1 Mac selected" : `${count} Macs selected`;
+  $("bulk-count").textContent = count === 1 ? "1 computer selected" : `${count} computers selected`;
   $("devices-all-label").hidden = able < 2;
   $("devices-all").checked = able > 0 && count === able;
   $("devices-all").indeterminate = count > 0 && count < able;
@@ -192,12 +195,12 @@ function shutDownMany() {
   if (entries.length === 0) return;
   const count = entries.length;
   openDialog({
-    title: count === 1 ? `Shut down ${entries[0].display_name}?` : `Shut down ${count} Macs?`,
+    title: count === 1 ? `Shut down ${entries[0].display_name}?` : `Shut down ${count} computers?`,
     body: [
       nameList(entries),
       "Each shuts down within a few minutes if it is on, or the next time Workholic runs on it. Unsaved work in open apps can stop the shutdown or be lost.",
     ],
-    confirmLabel: count === 1 ? "Shut Down" : `Shut Down ${count} Macs`,
+    confirmLabel: count === 1 ? "Shut Down" : `Shut Down ${count} computers`,
     danger: true,
     onConfirm: async () => {
       try {
@@ -208,7 +211,7 @@ function shutDownMany() {
           entry.shutdown = shutdown;
           rows.get(device_id).update(entry);
         }
-        $("bulk-status").textContent = `Shutdown asked of ${count === 1 ? entries[0].display_name : `${count} Macs`}. Each runs it when it next checks in.`;
+        $("bulk-status").textContent = `Shutdown asked of ${count === 1 ? entries[0].display_name : `${count} computers`}. Each runs it when it next checks in.`;
         return true;
       } catch (error) {
         return failure(error, "ask for the shutdowns");

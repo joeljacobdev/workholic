@@ -37,7 +37,7 @@ function chartLine(kind, ms, scale, label) {
 function renderHistory(stats, { force = false } = {}) {
   lastStats = stats;
   const today = dayKeyIn(app.settings.timezone);
-  // Only what is drawn: a Mac checking in changes when it was last seen, which this page does not show.
+  // Only what is drawn: a computer checking in changes when it was last seen, which this page does not show.
   const key = JSON.stringify([picked.focus, today, stats.days, (stats.device_info ?? []).map((info) => [info.device_id, info.display_name])]);
   if (!force && key === drawnKey) return;
   drawnKey = key;

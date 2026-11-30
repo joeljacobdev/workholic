@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "typecheck": "wrangler types && tsc --noEmit",
+    "typecheck": "wrangler types --env-file .dev.vars.example && tsc --noEmit",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "test:api": "node test/api.integration.mjs",
     "deploy": "wrangler deploy"

@@ -133,6 +133,63 @@ D-Bus is spoken through the `gdbus` command (no new libraries).
 - **Only the owner can check:** the Mac app (cannot be built on Linux): run `make install` on the Mac and see
   the cover during a time-off block.
 
+## Status and work left (2026-11-30, 17:xx, all three runs stopped at the 5-hour usage limit)
+
+Swift 6.4.3 is installed in `~/.local/share/swiftly/bin` (not on PATH by default). `WorkholicCore` builds on Linux.
+The usage limit resets at 18:10 IST; the stopped runs can be resumed with a message instead of starting over.
+
+### 1. Time-off blocks, server and web: about 85% done (uncommitted, on `main`)
+Done: `blocks_are` with "off" by default, `gapsOf`, 12 blocks, the one-time conversion of the stored plan,
+`planForOldMacs` for Macs not yet updated (`?plan_kinds=off`), Linux accepted for sign-in and shutdown, the
+"Blocks are time off" switch with its changing labels, the day editor and today's total following the rules.
+All 84 server tests pass (`npm --prefix worker test`).
+Left:
+- [x] The rest of the "Mac" → "computer" wording (what is left is the Mac app's own "This Mac" section).
+- [x] `npm run typecheck`: the script now generates the types from `.dev.vars.example`, so it no longer needs a
+      local `.dev.vars` to know the secret's name.
+- [x] `npm run test:api` against a local worker: "api ok" (the run is slow to close its local server).
+- [x] Settings → Your day at 390 px wide, logged in, switch on and off: fits, labels change.
+- [x] Commit ("Your day: blocks are time off by default, with a switch for work blocks").
+- [ ] Deploy, then read the account's stored plan back and check the conversion (old plan kept in `plan_json_before`).
+
+### 2. GNOME Shell extension: about 70% done (uncommitted, worktree `agent-a156fdd768a3115cf`)
+`linux/extension/`: `metadata.json`, `extension.js` (263 lines, D-Bus service), `surface.js` (235 lines, covers and
+dialogs), `stylesheet.css`. It stopped in the middle of moving code from `extension.js` into `surface.js`.
+Left:
+- [ ] Finish that move (the import in `extension.js`), syntax-check both files.
+- [ ] Check every part of the D-Bus contract in B3 is there: `State`, `Show`, `Hide`, `SetMenu`, `Pressed`, and
+      the 90-second safety that hides everything when the app stops calling.
+- [ ] Try it in a nested GNOME Shell if one starts here; otherwise it is first seen after a log out and in.
+- [ ] Commit, merge into `main`, remove the worktree.
+
+### 3. One Swift codebase for Mac and Linux: about 30% done (uncommitted, worktree `agent-a8bb32bd86ed20a92`)
+Done: shared files moved into `Sources/WorkholicApp/` (AppModel, ApiClient, ApiOrigin, LocalStore, PlanStore,
+TokenStore, BreakPlan, the shutdown script runner); `Platform.swift` with the protocols AppModel uses (system
+hooks, break cover, pause cover, breaks editor, app window, dimming, staying awake, shutdown warning);
+`Sources/CSQLite/` for SQLite on Linux; small edits to five Mac files.
+Left:
+- [ ] Finish taking the last AppKit uses out of `AppModel.swift` (3 left) behind the protocols.
+- [ ] Mac side: each AppKit class conforms to its protocol; `main.swift` builds the Mac platform. Cannot be built
+      here; list every Mac file changed for the owner.
+- [ ] `Sources/WorkholicLinux/` (does not exist yet, so `swift build` fails now): the B2 table, talking to the
+      extension through `gdbus`, `~/.config/workholic/` for files, children ended on quit.
+- [ ] `linux/workholic.service` and `make install` choosing Linux (B4).
+- [ ] `swift build` and `swift test` on Linux; run the binary once without the extension and stop it cleanly.
+- [ ] Commit, merge into `main`, remove the worktree.
+
+### 4. Time-off rules in the shared Swift rules: not started (waits for 3)
+The failing Swift tests are on `main` in `macos/Tests/WorkholicTests/AccountPlanTests.swift`.
+- [ ] `AccountPlan.blocksAre` (`blocks_are`, missing reads "off", default `.off`), 12 blocks, and the "off" rules:
+      `limitApplies(plan, blocks)`, `plannerCovers`, `unlockPass(plan, blocks, day:, minute:)`, `planShutdownRule`.
+- [ ] AppModel's cover text and menu line for time off ("Time off until 18:00").
+- [ ] Ask the server with `?plan_kinds=off` from the Mac and Linux apps.
+- [ ] `swift test` passes.
+
+### 5. Finish
+- [ ] `make install` on this PC; log out and in (owner); see the top-bar item, plan a time-off block a few minutes
+      ahead, see the cover come and go, "15 more minutes", unlock with the password.
+- [ ] Owner, on the Mac: `make install`, then see the cover during a time-off block.
+
 ## Review against the learnings (answers)
 - **Make only what was asked / no new command:** no `install-linux`; `make install` picks the computer it runs on.
   The Linux dashboard opens in the default browser, not a window of its own (listed below under Added by me).

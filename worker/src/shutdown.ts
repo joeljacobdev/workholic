@@ -11,7 +11,12 @@ export interface ShutdownState {
 
 export type Refusal = { error: string; status: number };
 
-/** Every device must be a signed-in Mac on this account, or nothing is done to any of them. */
+/** The computers that run the app and send usage: a Mac or a Linux PC. */
+export function isComputer(platform: string): boolean {
+  return platform === "macos" || platform === "linux";
+}
+
+/** Every device must be a signed-in computer on this account, or nothing is done to any of them. */
 export function refuseTargets(sql: SqlStorage, deviceIds: string[]): Refusal | null {
   for (const deviceId of deviceIds) {
     const device = sql
@@ -19,7 +24,7 @@ export function refuseTargets(sql: SqlStorage, deviceIds: string[]): Refusal | n
       .toArray()[0];
     if (!device) return { error: "no_such_device", status: 404 };
     if (device.revoked_at_ms !== null) return { error: "revoked", status: 409 };
-    if (device.platform !== "macos") return { error: "not_supported", status: 422 };
+    if (!isComputer(device.platform)) return { error: "not_supported", status: 422 };
   }
   return null;
 }

@@ -23,7 +23,7 @@ const FIRST_START = 9 * 60;
 /** At this width the editor sits beside the settings; below it, over them. */
 const WIDE = matchMedia("(min-width: 1100px)");
 
-/** What plan.js gives the editor: the edited blocks of a date, and how to change them. */
+/** What plan.js gives the editor: the edited blocks of a date, how to change them, and whether blocks mean time off. */
 let host = null;
 let day = null;
 /** The index of the selected block, or null. */
@@ -80,9 +80,10 @@ function render() {
   const label = host.dateText(day);
   $("day-editor-date").value = day;
   $("day-editor-day").setAttribute("aria-label", `Blocks on ${label}`);
+  const off = host.blocksAreOff();
   $("day-editor-summary").textContent = list.length
-    ? `${formatDuration(plannedMs(list))} planned`
-    : "No blocks. This day follows the daily limit.";
+    ? `${formatDuration(plannedMs(list))} ${off ? "time off" : "planned"}`
+    : off ? "No time off. This day follows the daily limit." : "No blocks. This day follows the daily limit.";
 
   const layer = $("day-editor-blocks");
   while (shown.length < list.length) {

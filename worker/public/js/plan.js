@@ -1,6 +1,7 @@
-// "Your day": the account's one plan for all its Macs. Time blocks on chosen dates; every other day
-// follows the daily limit. Then how the day ends: one shutdown for every Mac, or each Mac's own.
-// Nothing is stored until Save is pressed, and a save that would shut Macs down or cover their
+// "Your day": the account's one plan for all its computers. Time blocks on chosen dates, which mean
+// time off (the default) or time to work; days without blocks follow the daily limit, and in time off
+// so do the days with them. Then how the day ends: one shutdown for every computer, or each one's own.
+// Nothing is stored until Save is pressed, and a save that would shut computers down or cover their
 // screens within the hour asks first.
 import { $, AuthError, api, app, el, formatDuration, handleFailure, minuteOfDay, dayKeyIn, onSignOut, shiftDay, tellMac } from "./core.js";
 import { DAY_MINUTES, blockText, hhmm, minutes, plannedMs } from "./block-edit.js";
@@ -17,8 +18,24 @@ const SCRIPT_NAME = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$/;
 /** A save that would shut down or cover this many minutes from now, or sooner, asks first. */
 const SOON_MINUTES = 60;
 const CHECK_IN = "within 5 minutes";
-const PLAN_END_LABEL = "After the blocks or the limit";
-const SHUTDOWNS = [["off", "Off"], ["plan_end", PLAN_END_LABEL], ["time", "At a set time"]];
+const SHUTDOWNS = [["off", "Off"], ["plan_end", "After the limit"], ["time", "At a set time"]];
+/** Words that change with what the blocks mean: time off, or time to work. */
+const WORDS = {
+  off: {
+    during: "During time off",
+    limitNote: "Every day follows the daily limit.",
+    outsideInfo: "The cover offers 15 more minutes, or unlocks until the block ends with the computer’s password or Touch ID.",
+    planEnd: "After the limit",
+    covering: "It is time off now, so your computers cover their screens",
+  },
+  work: {
+    during: "Outside the blocks",
+    limitNote: "Days without blocks follow the daily limit.",
+    outsideInfo: "The cover offers 15 more minutes, or unlocks until the next block with the computer’s password or Touch ID.",
+    planEnd: "After the blocks or the limit",
+    covering: "It is outside your blocks now, so your computers cover their screens",
+  },
+};
 
 const ERRORS = {
   bad_plan: "The plan did not pass the server's checks. Check the blocks, the times, and the script name.",
@@ -32,7 +49,7 @@ let saved = null;
 /** The blocks as edited, by date. A date with no blocks is not in it; that day follows the daily limit. */
 const draft = new Map();
 let busy = false;
-/** The account's Macs, as the device list last fetched them, and the row each has under "each its own way". */
+/** The account's computers, as the device list last fetched them, and the row each has under "each its own way". */
 let macs = [];
 const macRows = new Map();
 
@@ -56,9 +73,14 @@ function setStatus(text) {
 
 export const todayKey = () => dayKeyIn(app.settings.timezone);
 
-/** The blocks of a block date, or none: that day follows the daily limit. */
+/** The blocks of a block date, or none. */
 export function blocksOn(plan, key) {
   return plan.dates.find((entry) => entry.day === key)?.blocks ?? [];
+}
+
+/** The blocks of time to work on a date, or none: only then do blocks replace the daily limit. In time off every day follows it. */
+export function workBlocksOn(plan, key) {
+  return plan.blocks_are === "work" ? blocksOn(plan, key) : [];
 }
 
 /** The plan as the server sent it with the settings; the server fills in its default until one is saved. */
@@ -72,32 +94,36 @@ const dateText = (key) => new Date(`${key}T12:00:00Z`).toLocaleDateString([], { 
 /** The plan's fields in the order `read` builds them, so the two compare as text. */
 function normalize(p) {
   return {
-    dates: p.dates, outside: p.outside, shutdown: p.shutdown, at: p.at, delay_minutes: p.delay_minutes, command: p.command,
+    blocks_are: p.blocks_are, dates: p.dates, outside: p.outside, shutdown: p.shutdown, at: p.at, delay_minutes: p.delay_minutes, command: p.command,
     scope: p.scope, each: p.each,
   };
 }
 
-/** How one Mac shuts down under the plan: the plan's own way, or its entry, or not at all. */
+/** How one computer shuts down under the plan: the plan's own way, or its entry, or not at all. */
 function shutdownOf(plan, deviceId) {
   if (plan.scope !== "each") return { shutdown: plan.shutdown, at: plan.at, delay_minutes: plan.delay_minutes, command: plan.command };
   return plan.each[deviceId] ?? OFF;
 }
 
-/** When the plan shuts a Mac down today, as a minute, or null. */
+/** When the plan shuts a computer down today, as a minute, or null (after the limit, which is no fixed minute). */
 function shutdownMinute(plan, key, deviceId) {
   const own = shutdownOf(plan, deviceId);
   if (own.shutdown === "time") return own.at;
   if (own.shutdown !== "plan_end") return null;
-  const blocks = blocksOn(plan, key);
+  const blocks = workBlocksOn(plan, key);
   return blocks.length ? Math.min(blocks[blocks.length - 1][1], DAY_MINUTES - 1) : null;
 }
 
-/** On a block date with "Cover the screen", outside the blocks covers. Other days follow the limit. */
+/**
+ * With "Cover the screen", the screen is covered inside a block of time off, or outside the blocks
+ * of a date of time to work. Other days follow the limit.
+ */
 function coversNow(plan, key) {
   const blocks = blocksOn(plan, key);
   if (plan.outside !== "pause" || blocks.length === 0) return false;
   const now = minuteOfDay();
-  return !blocks.some(([start, end]) => start <= now && now < end);
+  const inside = blocks.some(([start, end]) => start <= now && now < end);
+  return plan.blocks_are === "off" ? inside : !inside;
 }
 
 // ---- The dates ----
@@ -168,7 +194,7 @@ function read() {
     if (!result.ok) return result;
     own = result.shutdown;
   } else {
-    // A Mac with no row (signed out, or gone) keeps its entry, so an old entry alone does not read as an edit.
+    // A computer with no row (signed out, or gone) keeps its entry, so an old entry alone does not read as an edit.
     const known = new Set(macs.map((mac) => mac.device_id));
     for (const [id, entry] of Object.entries(saved?.plan.each ?? {})) {
       if (!known.has(id)) each[id] = entry;
@@ -181,9 +207,12 @@ function read() {
       if (result.shutdown.shutdown !== "off") each[mac.device_id] = result.shutdown;
     }
   }
-  const plan = { dates: datesResult.dates, outside: $("plan-outside").value, ...own, scope, each };
+  const plan = { blocks_are: blocksAre(), dates: datesResult.dates, outside: $("plan-outside").value, ...own, scope, each };
   return { ok: true, plan, limitMs, overtime };
 }
+
+/** What the blocks mean as the switch shows it now. */
+const blocksAre = () => ($("plan-blocks-off").checked ? "off" : "work");
 
 /** The past-the-limit pause from its controls. Turned off, it keeps what was stored, as the fields are hidden. */
 function readOvertime(stored) {
@@ -249,6 +278,7 @@ function fill() {
   }
   draft.clear();
   for (const { day, blocks } of plan.dates) draft.set(day, blocks);
+  $("plan-blocks-off").checked = plan.blocks_are !== "work";
   $("plan-outside").value = plan.outside;
   $("plan-scope").value = plan.scope;
   fillShutdown({ when: $("plan-shutdown"), at: $("plan-at"), delay: $("plan-delay"), command: $("plan-command") }, plan);
@@ -263,9 +293,9 @@ function fillShutdown(fields, own) {
   fields.command.value = own.command ?? "";
 }
 
-// ---- One row per Mac ----
+// ---- One row per computer ----
 
-/** The Macs the rows are for, from the device list. Rows already there keep what is typed in them. */
+/** The computers the rows are for, from the device list. Rows already there keep what is typed in them. */
 export function setPlanDevices(info) {
   const thisMac = window.workholicMacState?.deviceId ?? null;
   // This Mac first, inside the app; the rest in enrollment order.
@@ -346,8 +376,8 @@ function setShutdownOptions(select) {
 function labelPlanEnd(plan, key, select) {
   const option = [...select.options].find((entry) => entry.value === "plan_end");
   if (!option) return;
-  const at = plan ? shutdownMinute({ ...plan, scope: "all", shutdown: "plan_end" }, key) : null;
-  option.textContent = at === null ? PLAN_END_LABEL : `${PLAN_END_LABEL} (${hhmm(at)})`;
+  const at = plan ? shutdownMinute({ ...plan, scope: "all", shutdown: "plan_end" }, key) : null;  const label = WORDS[blocksAre()].planEnd;
+  option.textContent = at === null ? label : `${label} (${hhmm(at)})`;
 }
 
 function showParts() {
@@ -369,6 +399,11 @@ function showParts() {
     row.rows.delay.hidden = own !== "plan_end";
     row.rows.script.hidden = own === "off";
   }
+  const words = WORDS[blocksAre()];
+  $("plan-outside-label").textContent = words.during;
+  $("plan-limit-note").textContent = words.limitNote;
+  $("info-outside").textContent = words.outsideInfo;
+  $("info-overtime-end").textContent = words.planEnd;
   renderDates();
   $("date-add").disabled = draft.size >= MAX_DATES;
   const result = read();
@@ -389,8 +424,8 @@ function showParts() {
 /** What saving would set off within the hour, in words. Empty when nothing soon. */
 async function soonWarnings(plan, limitMs, key) {
   const warnings = [];
-  // Under "each its own way", every Mac is looked at by name; under "all", once for all of them.
-  const who = plan.scope === "each" ? macs.map((mac) => ({ id: mac.device_id, name: mac.display_name })) : [{ id: undefined, name: "Your Macs" }];
+  // Under "each its own way", every computer is looked at by name; under "all", once for all of them.
+  const who = plan.scope === "each" ? macs.map((mac) => ({ id: mac.device_id, name: mac.display_name })) : [{ id: undefined, name: "Your computers" }];
   const soon = new Map();
   for (const mac of who) {
     const at = shutdownMinute(plan, key, mac.id);
@@ -402,8 +437,8 @@ async function soonWarnings(plan, limitMs, key) {
     const verb = plan.scope === "each" && names.length === 1 ? "shuts" : "shut";
     warnings.push(`${names.join(", ")} ${verb} down today at ${hhmm(at)}, in ${formatDuration((at - minuteOfDay()) * 60_000)}. Each warns for 60 seconds first, with Cancel.`);
   }
-  // After the limit applies only on a day without blocks.
-  const byLimit = (p, own) => own.shutdown === "plan_end" && blocksOn(p, key).length === 0;
+  // After the limit applies on a day without blocks of work, which is every day in time off.
+  const byLimit = (p, own) => own.shutdown === "plan_end" && workBlocksOn(p, key).length === 0;
   const afterLimit = limitMs === null ? [] : who.filter((mac) => {
     const own = shutdownOf(plan, mac.id);
     const before = shutdownOf(saved.plan, mac.id);
@@ -421,7 +456,7 @@ async function soonWarnings(plan, limitMs, key) {
     }
   }
   if (coversNow(plan, key) && !coversNow(saved.plan, key)) {
-    warnings.push(`It is outside your blocks now, so your Macs cover their screens ${CHECK_IN}.`);
+    warnings.push(`${WORDS[plan.blocks_are].covering} ${CHECK_IN}.`);
   }
   return warnings;
 }
@@ -487,5 +522,5 @@ export function initPlan() {
   form.addEventListener("change", showParts);
   $("date-add").addEventListener("click", addDate);
   $("plan-discard").addEventListener("click", discard);
-  initDayEditor({ blocksOn: draftBlocks, setBlocks: setDraftBlocks, todayKey, dateText, discard });
+  initDayEditor({ blocksOn: draftBlocks, blocksAreOff: () => blocksAre() === "off", setBlocks: setDraftBlocks, todayKey, dateText, discard });
 }

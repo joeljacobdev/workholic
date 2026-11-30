@@ -5,8 +5,8 @@ import { dayKey, dayWindow, daysTouched } from "./day";
 import { restartIfOlder, type CodeVersion } from "./fresh";
 import { creditDay, type DayCredit, type RawInterval } from "./merge";
 import { base64url, sha256Hex } from "./password";
-import { DEFAULT_PLAN, MAX_DATES, legacyShutdown, migrateDayPlan, readDayPlan, readDeviceIds, withoutPastDates, type DayPlan, type ShutdownSchedule } from "./plan";
-import { askShutdowns, latestShutdown, latestShutdowns, refuseTargets, withdrawShutdown, type ShutdownState } from "./shutdown";
+import { DEFAULT_PLAN, MAX_DATES, legacyShutdown, migrateDayPlan, planForOldMacs, readDayPlan, readDeviceIds, withoutPastDates, type DayPlan, type ShutdownSchedule } from "./plan";
+import { askShutdowns, isComputer, latestShutdown, latestShutdowns, refuseTargets, withdrawShutdown, type ShutdownState } from "./shutdown";
 
 export type { ShutdownState };
 
@@ -268,8 +268,8 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   /**
-   * Once: a plan saved before dates (weekday and weekend blocks, a mode) is written again in the new
-   * shape, as a save would (see `migrateDayPlan`). The old JSON stays in `plan_json_before` as a way
+   * Once: a plan saved before dates (weekday and weekend blocks, a mode) or before time off (no
+   * `blocks_are`) is written again in the new shape, as a save would (see `migrateDayPlan`). The old JSON stays in `plan_json_before` as a way
    * back; nothing reads it. `updated_at_ms` moves on so every Mac fetches the new plan.
    */
   private migrateStoredPlan(): void {
@@ -279,7 +279,7 @@ export class UserAccount extends DurableObject<Env> {
     const row = sql.exec<{ plan_json: string; updated_at_ms: number }>("SELECT plan_json, updated_at_ms FROM day_plan WHERE id = 1").toArray()[0];
     if (!row) return;
     const stored = JSON.parse(row.plan_json) as Record<string, unknown>;
-    if (!("mode" in stored)) return;
+    if (!("mode" in stored) && "blocks_are" in stored) return;
     const timezone = sql.exec<{ timezone: string }>("SELECT timezone FROM user LIMIT 1").toArray()[0]?.timezone ?? "UTC";
     const now = Date.now();
     const plan = migrateDayPlan(stored, dayKey(now, timezone));
@@ -329,7 +329,7 @@ export class UserAccount extends DurableObject<Env> {
   async enrollDevice(input: { sessionToken: string; now: number; deviceId: string; displayName: string; platform: string; role: string }): Promise<{ ok: true; deviceToken: string } | { ok: false; error: string }> {
     const session = await this.sessionFor(input.sessionToken, input.now);
     if (!session) return { ok: false, error: "bad_token" };
-    if (input.platform !== "macos" || input.role !== "collector") return { ok: false, error: "not_collector" };
+    if (!isComputer(input.platform) || input.role !== "collector") return { ok: false, error: "not_collector" };
     if (!UUID.test(input.deviceId)) return { ok: false, error: "bad_device_id" };
     const name = input.displayName.trim().slice(0, 80);
     if (!name) return { ok: false, error: "bad_display_name" };
@@ -363,7 +363,7 @@ export class UserAccount extends DurableObject<Env> {
     const device = await this.deviceFor(input.deviceToken);
     if (!device) return { error: "bad_token", status: 401 };
     if (device.revoked_at_ms !== null) return { error: "revoked", status: 401 };
-    if (device.platform !== "macos" || device.role !== "collector") return { error: "not_collector", status: 403 };
+    if (!isComputer(device.platform) || device.role !== "collector") return { error: "not_collector", status: 403 };
     if (input.pathDeviceId !== device.device_id) return { error: "bad_device_id", status: 422 };
     return this.applyUpload(device.device_id, input);
   }
@@ -586,11 +586,11 @@ export class UserAccount extends DurableObject<Env> {
    * `planAtMs`, the version the Mac already has. `shutdown_schedule` is the plan's shutdown for today,
    * in the shape Macs before the plan read.
    */
-  async pendingCommands(input: { deviceToken: string; pathDeviceId: string; now: number; planAtMs: number | null }): Promise<CommandResult<{
+  async pendingCommands(input: { deviceToken: string; pathDeviceId: string; now: number; planAtMs: number | null; planKindsOff: boolean }): Promise<CommandResult<{
     commands: Array<{ command_id: string; kind: string; requested_at_ms: number }>;
     shutdown_schedule: ShutdownSchedule | null;
     day_plan_updated_at_ms: number;
-    day_plan?: DayPlan;
+    day_plan?: DayPlan | Omit<DayPlan, "blocks_are">;
     settings: { idle_threshold_ms: number; limit_ms: number | null; breaks_updated_at_ms: number };
   }>> {
     const device = await this.liveDevice(input.deviceToken, input.pathDeviceId);
@@ -614,7 +614,7 @@ export class UserAccount extends DurableObject<Env> {
       commands,
       shutdown_schedule: legacyShutdown(plan.plan, today, device.deviceId),
       day_plan_updated_at_ms: plan.updatedAtMs,
-      ...(input.planAtMs === plan.updatedAtMs ? {} : { day_plan: plan.plan }),
+      ...(input.planAtMs === plan.updatedAtMs ? {} : { day_plan: input.planKindsOff ? plan.plan : planForOldMacs(plan.plan) }),
       settings: {
         idle_threshold_ms: this.requireUser().idle_threshold_ms,
         limit_ms: this.ceilingMs(input.now),

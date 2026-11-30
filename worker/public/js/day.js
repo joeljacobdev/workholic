@@ -3,7 +3,7 @@ import {
   $, ALL_COLOR, HOUR_MS, api, app, ago, appName, clock, currentTab, dayFromHash, dayKeyIn, deviceBook, el,
   formatDuration, hourLabel, longDayLabel, onSignOut, shiftDay, swatch,
 } from "./core.js";
-import { blocksOn, currentPlan, plannedMs } from "./plan.js";
+import { currentPlan, plannedMs, workBlocksOn } from "./plan.js";
 import { hideTip, setTip, tipLine } from "./tip.js";
 
 // Credited runs closer than this read as one stretch on the timeline.
@@ -344,7 +344,7 @@ const drawn = new WeakMap();
 
 function renderDay(container, detail, { force = false } = {}) {
   lastDay = { container, detail };
-  // Only what is drawn: a Mac checking in changes when it was last seen, which this page does not show.
+  // Only what is drawn: a computer checking in changes when it was last seen, which this page does not show.
   const key = JSON.stringify([
     picked.focus, detail.day, detail.credited_ms, detail.ceiling_ms, detail.devices, detail.apps, detail.segments,
     detail.device_info.map((info) => [info.device_id, info.display_name, info.last_upload_at_ms]),
@@ -374,8 +374,9 @@ export async function loadToday() {
   const today = dayKeyIn(app.settings.timezone);
   const detail = await api(`/v1/days/${today}`);
   const used = detail.credited_ms;
-  // On a block date, today is measured against what its blocks add up to; any other day, the daily limit.
-  const blocks = blocksOn(currentPlan(), today);
+  // On a date of blocks of work, today is measured against what its blocks add up to; any other day,
+  // and every day in time off, against the daily limit.
+  const blocks = workBlocksOn(currentPlan(), today);
   const planner = blocks.length > 0;
   const limit = planner ? plannedMs(blocks) : detail.ceiling_ms;
   const over = limit !== null && used > limit;
