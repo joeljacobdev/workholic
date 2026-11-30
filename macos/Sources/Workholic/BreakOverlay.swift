@@ -1,4 +1,5 @@
 import AppKit
+import WorkholicApp
 
 /// One full-screen window on every display: the user's sentence, a countdown, and a quiet way out.
 ///
@@ -399,11 +400,4 @@ final class InputWatcher {
 /// Works on the first click even though the overlay window was not active yet.
 final class FirstClickButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
-func formatCountdown(_ ms: Int64) -> String {
-    let total = max(0, ms) / 1000
-    let minutes = total / 60
-    let seconds = total % 60
-    return String(format: "%d:%02d", minutes, seconds)
 }

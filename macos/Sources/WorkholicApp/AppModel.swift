@@ -1,10 +1,11 @@
-import AppKit
 import Foundation
 import WorkholicCore
 
 @MainActor
-final class AppModel {
-    let store: LocalStore
+package final class AppModel {
+    package let store: LocalStore
+    /// The computer itself: samples, password, power, login, sleep. See `Platform`.
+    private let system: any SystemHooks
     private var config = CaptureConfig()
     private var timer: Timer?
     private var syncTimer: Timer?
@@ -25,8 +26,8 @@ final class AppModel {
     private var syncedCreditedMs: Int64?
     private var plan = BreakPlan.load()
     private var reminderConfig = ReminderConfig()
-    private let overlay = BreakOverlay()
-    private let editor = BreakEditor()
+    private let overlay: any BreakCovering
+    private let editor: any BreakEditing
     /// The account's day plan, the same on every Mac, and its version as last heard.
     private var accountPlan = PlanStore.plan()
     private var accountPlanAt = PlanStore.updatedAt()
@@ -34,7 +35,7 @@ final class AppModel {
     private var plannerPass = PlanStore.pass()
     /// Set while the cover for outside the blocks is up. It shares the pause cover, never at the same time.
     private var planCoverSince: Date?
-    private let appWindow = AppWindow()
+    private let appWindow: any AppWindowing
     private var countdownTimer: Timer?
     private var covering = false
     /// When the last countdown second ran. A scheduled pause counts down by the wall clock, sleep included.
@@ -46,27 +47,27 @@ final class AppModel {
     private var overtimeCrossing = LimitCrossing()
     /// Scheduled entries already shown or skipped, by id, with the civil day they were handled on.
     private var scheduledHandled: [String: String]
-    private let pauseOverlay = PauseOverlay()
+    private let pauseOverlay: any PauseCovering
     /// Shared by the break and pause covers, which never show together.
-    private let backlight = Backlight()
+    private let backlight: any Dimming
     /// What the password being asked for in the cover will unlock. Nil when nothing is asked.
     private var pendingUnlock: Unlocked?
     /// A password is being checked; typing meanwhile waits for the answer.
     private var checkingPassword = false
     private static let pauseLocksKey = "pauseNeedsPassword"
-    private let power = PowerAssertion()
+    private let power: any KeepingAwake
     /// Keeps the display on while a break covers it, so the break is a dark screen, not a sleeping one.
-    private let breakPower = PowerAssertion()
+    private let breakPower: any KeepingAwake
     /// Set while pause mode is on, including a five-minute peek.
     private var pausedSince: Date?
     /// Runs during "Unpause for 5 minutes", then brings the pause cover back.
     private var peekTimer: Timer?
-    var onChange: (() -> Void)?
+    package var onChange: (() -> Void)?
     /// Today's scheduled shutdown from the plan, as of the last tick. A change re-arms the watch.
     private var shutdownRule: ShutdownRule?
     /// Where today's scheduled shutdown stands. Only the done day outlives a restart.
-    private var shutdownWatch = ShutdownWatch(doneDay: UserDefaults.standard.string(forKey: AppModel.shutdownDoneKey))
-    private let shutdownWarning = ShutdownWarning()
+    private var shutdownWatch = ShutdownWatch(doneDay: LocalMachine.defaults.string(forKey: AppModel.shutdownDoneKey))
+    private let shutdownWarning: any ShutdownWarningShowing
     /// When today's limit was crossed, for a shutdown set to come a delay after it.
     private var limitCrossing = LimitCrossing()
     /// The command's last run. `time` is nil when it failed or printed no time.
@@ -75,7 +76,7 @@ final class AppModel {
     /// The menu's line about the scheduled shutdown. Nil when there is no schedule.
     private var shutdownNote: String?
 
-    private let defaults = UserDefaults.standard
+    private let defaults = LocalMachine.defaults
 
     /// Break edits made while signed in that the account has not stored yet.
     private static let breaksDirtyKey = "breakPlanDirty"
@@ -95,9 +96,18 @@ final class AppModel {
     private static let scheduledHandledKey = "scheduledHandled"
     private static let shutdownDoneKey = "scheduledShutdownDoneDay"
 
-    init(store: LocalStore) {
+    package init(store: LocalStore, platform: Platform) {
         self.store = store
-        scheduledHandled = UserDefaults.standard.dictionary(forKey: Self.scheduledHandledKey) as? [String: String] ?? [:]
+        system = platform.system
+        overlay = platform.breakCover
+        editor = platform.breakEditor
+        appWindow = platform.window
+        pauseOverlay = platform.pauseCover
+        backlight = platform.dimming
+        power = platform.power
+        breakPower = platform.breakPower
+        shutdownWarning = platform.shutdownWarning
+        scheduledHandled = LocalMachine.defaults.dictionary(forKey: Self.scheduledHandledKey) as? [String: String] ?? [:]
         reminderConfig.breakAfterMs = plan.breakAfterMs
         editor.onSave = { [weak self] saved in self?.replacePlan(saved) }
         overlay.onSkip = { [weak self] in self?.skipActiveBreak() }
@@ -116,21 +126,20 @@ final class AppModel {
             self?.pauseOverlay.endPasswordPrompt()
         }
         backlight.restoreAfterCrash()
-        overlay.backlight = backlight
-        pauseOverlay.backlight = backlight
         PlanStore.dropOldKeys()
         shutdownRule = todayShutdownRule(now: Date())
         appWindow.onRequest = { [weak self] request in self?.handle(request) }
         shutdownWarning.onCancel = { [weak self] in self?.noteShutdown("Scheduled shutdown cancelled for today.") }
         shutdownWarning.onShutDown = { [weak self] in self?.runScheduledShutdown() }
-        store.setBootId(bootIdentifier())
+        store.setBootId(system.bootId())
         store.closeOpenAtLaunch()
-        let center = NSWorkspace.shared.notificationCenter
-        center.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
-        center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
+        system.watchSleep(
+            willSleep: { [weak self] in self?.willSleep() },
+            didWake: { [weak self] in self?.didWake() }
+        )
     }
 
-    func start() {
+    package func start() {
         tick()
         timer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
@@ -144,7 +153,7 @@ final class AppModel {
         scheduleSync()
     }
 
-    func stop() {
+    package func stop() {
         timer?.invalidate()
         syncTimer?.invalidate()
         settingsTimer?.invalidate()
@@ -158,10 +167,10 @@ final class AppModel {
         onChange?()
     }
 
-    var signedIn: Bool { TokenStore.get("session") != nil }
+    package var signedIn: Bool { TokenStore.get("session") != nil }
 
     /// Short text beside the menu bar icon. Nil shows the icon alone.
-    var statusBadge: String? {
+    package var statusBadge: String? {
         if isPaused { return "Paused" }
         if covering { return "Break" }
         if planCovering { return "Off plan" }
@@ -193,7 +202,7 @@ final class AppModel {
     }
 
     /// How much of today's budget is used, for the menu bar gauge. Nil when no budget is set.
-    var usageFraction: Double? {
+    package var usageFraction: Double? {
         let usage = todayUsage()
         guard let ceiling = usage.ceilingMs else { return nil }
         guard ceiling > 0 else { return usage.usedMs > 0 ? 1 : 0 }
@@ -201,39 +210,24 @@ final class AppModel {
     }
 
     /// Logs in, then runs `then` once this Mac is enrolled. Cancelling skips it.
-    func promptLogin(then: (() -> Void)? = nil) {
-        let username = NSTextField(string: defaults.string(forKey: "username") ?? "")
-        let password = NSSecureTextField(string: "")
-        username.placeholderString = "Username"
-        password.placeholderString = "Password"
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 280, height: 56))
-        for (field, y) in [(username, 32.0), (password, 0.0)] {
-            field.frame = NSRect(x: 0, y: y, width: 280, height: 24)
-            box.addSubview(field)
-        }
-        let alert = NSAlert()
-        alert.messageText = "Log in to Workholic"
-        alert.informativeText = "No account yet? Create the username with the CLI. Until you log in, recordings stay on this Mac."
-        alert.addButton(withTitle: "Log In")
-        alert.addButton(withTitle: "Cancel")
-        alert.accessoryView = box
-        NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        let name = username.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let secret = password.stringValue
-        guard !name.isEmpty, secret.count >= 8 else {
-            problem = "Need a username and a password of at least 8 characters."
-            onChange?()
-            return
-        }
-        defaults.set(name, forKey: "username")
-        Task {
-            await self.login(username: name, password: secret)
-            if self.signedIn { then?() }
+    package func promptLogin(then: (() -> Void)? = nil) {
+        system.askLogin(username: defaults.string(forKey: "username") ?? "") { [weak self] typed, secret in
+            guard let self else { return }
+            let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty, secret.count >= 8 else {
+                self.problem = "Need a username and a password of at least 8 characters."
+                self.onChange?()
+                return
+            }
+            self.defaults.set(name, forKey: "username")
+            Task {
+                await self.login(username: name, password: secret)
+                if self.signedIn { then?() }
+            }
         }
     }
 
-    func logout() {
+    package func logout() {
         TokenStore.delete("session")
         TokenStore.delete("device")
         defaults.removeObject(forKey: Self.breaksDirtyKey)
@@ -254,7 +248,7 @@ final class AppModel {
     }
 
     /// The dashboard or settings window. Logged out, it asks for a login first.
-    func openWindow(tab: String) {
+    package func openWindow(tab: String) {
         // It would open behind the cover and put the app back in the Dock, where it cannot cover full-screen apps.
         guard !coverIsUp else { return }
         guard let token = TokenStore.get("session") else {
@@ -268,33 +262,38 @@ final class AppModel {
     /// What the page's "This Mac" panel shows. These settings live on this Mac, not in the account.
     private var macState: [String: Any] {
         [
-            "version": appVersion(),
-            "openAtLogin": LoginItem.isOn,
-            "openAtLoginNeedsApproval": LoginItem.needsApproval,
+            "version": system.version,
+            "openAtLogin": system.openAtLogin,
+            "openAtLoginNeedsApproval": system.openAtLoginNeedsApproval,
             "pauseLocks": pauseLocks,
             "deviceId": deviceId,
         ]
     }
 
-    private func handle(_ request: AppWindow.Request) {
+    private func handle(_ request: WindowRequest) {
         switch request {
         case .openAtLogin(let on):
-            LoginItem.set(on)
+            system.setOpenAtLogin(on)
         case .logOut:
             logout()
             return
         case .saved:
             pullSettingsNow()
         case .pauseLocks(let on):
-            defaults.set(on, forKey: Self.pauseLocksKey)
-            onChange?()
+            setPauseLocks(on)
         }
         appWindow.update(state: macState)
     }
 
+    /// The pause cover asks for the password before unpausing. Set from the Settings window, or the Linux menu.
+    package func setPauseLocks(_ on: Bool) {
+        defaults.set(on, forKey: Self.pauseLocksKey)
+        onChange?()
+    }
+
     /// What the menu says before its commands: today's looking, the next break, and a problem if there is one.
     /// Upload bookkeeping stays out of it: the count already includes time not yet uploaded.
-    func menuLines() -> [String] {
+    package func menuLines() -> [String] {
         var lines: [String] = []
         let usage = todayUsage()
         if !limitApplies(todayBlocks(Date())) {
@@ -310,7 +309,7 @@ final class AppModel {
         if let line = breakLine() { lines.append(line) }
         if let shutdownNote { lines.append(shutdownNote) }
         if !signedIn {
-            lines.append("Not logged in. Time stays on this Mac.")
+            lines.append("Not logged in. Time stays on this \(LocalMachine.word).")
         } else if let problem {
             lines.append(problem)
         }
@@ -319,7 +318,7 @@ final class AppModel {
 
     private func breakLine() -> String? {
         if isPaused {
-            return pauseCovering ? "Paused. Not counted, and this Mac stays awake." : "Unpaused for 5 minutes."
+            return pauseCovering ? "Paused. Not counted, and this \(LocalMachine.word) stays awake." : "Unpaused for 5 minutes."
         }
         // The past-the-limit pause is part of the day plan, so it holds with breaks off.
         guard plan.enabled || overtimeInCharge else { return "Breaks are off." }
@@ -358,9 +357,9 @@ final class AppModel {
     }
 
     /// The cover outside the blocks. Its plain button unlocks with the password until the next block.
-    private func planFace(now: Date) -> PauseOverlay.Face {
+    private func planFace(now: Date) -> CoverFace {
         let next = nextBlockStart(todayBlocks(now), minute: minuteOfDay(now))
-        return PauseOverlay.Face(
+        return CoverFace(
             title: "Outside your plan",
             note: next.map { "Next block at \(minuteText($0)). This time is not counted." }
                 ?? "Today's blocks are done. This time is not counted.",

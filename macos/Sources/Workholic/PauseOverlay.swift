@@ -1,5 +1,6 @@
 import AppKit
 import QuartzCore
+import WorkholicApp
 
 /// A black cover on every display while the user is away and an agent works.
 /// It is built to cost little: dim text, one slow dot that the window server animates at a low
@@ -14,27 +15,8 @@ import QuartzCore
 /// The same cover goes up outside the day plan's blocks, with its own words.
 @MainActor
 final class PauseOverlay: NSObject {
-    /// The words on the cover. The peek button is the outlined one, unpause the plain one below it.
-    struct Face: Equatable {
-        var title: String
-        var note: String
-        /// Before the time the cover has been up, as in "Paused for 12m".
-        var elapsed: String
-        var peek: String
-        var unpause: String
-
-        static func pause(locked: Bool) -> Face {
-            Face(
-                title: "Paused",
-                note: locked
-                    ? "Locked. Your Mac stays awake and this time is not counted. Unpausing asks for your Mac password."
-                    : "Your Mac stays awake. This time is not counted.",
-                elapsed: "Paused for",
-                peek: "Unpause for 5 minutes",
-                unpause: "Unpause"
-            )
-        }
-    }
+    /// The words on the cover, shared with the model.
+    typealias Face = CoverFace
 
     var onUnpause: (() -> Void)?
     var onPeek: (() -> Void)?

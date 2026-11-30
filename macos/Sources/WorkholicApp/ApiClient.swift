@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 import WorkholicCore
 
 struct LoginResponse: Decodable {
@@ -179,7 +182,7 @@ struct ApiClient {
             body: [
                 "device_id": deviceId,
                 "display_name": displayName,
-                "platform": "macos",
+                "platform": LocalMachine.platform,
                 "role": "collector",
             ]
         )

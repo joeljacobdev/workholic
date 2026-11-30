@@ -1,13 +1,11 @@
 import Foundation
 
-/// The session and device tokens, in a file only this macOS user can read (mode 0600).
+/// The session and device tokens, in a file only this user can read (mode 0600).
 /// Deliberately not the keychain: ad-hoc builds change signature on every rebuild,
 /// and the keychain then asks for the login keychain password.
 enum TokenStore {
     private static var url: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("tech.joeljacob.workholic", isDirectory: true)
-            .appendingPathComponent("tokens.json")
+        LocalMachine.folder.appendingPathComponent("tokens.json")
     }
 
     static func get(_ name: String) -> String? {

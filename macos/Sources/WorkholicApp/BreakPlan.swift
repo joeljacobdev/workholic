@@ -1,21 +1,36 @@
 import Foundation
 import WorkholicCore
 
-struct BreakItem: Codable, Equatable, Identifiable, Sendable {
-    var id: UUID
-    var message: String
-    var minutes: Int
+package struct BreakItem: Codable, Equatable, Identifiable, Sendable {
+    package var id: UUID
+    package var message: String
+    package var minutes: Int
     /// Time away from the screen. Turning the display off completes it.
-    var rest: Bool
+    package var rest: Bool
+
+    package init(id: UUID, message: String, minutes: Int, rest: Bool) {
+        self.id = id
+        self.message = message
+        self.minutes = minutes
+        self.rest = rest
+    }
 }
 
 /// Past the daily limit, a pause after every `everyMinutes` of further looking.
-struct OvertimeRule: Codable, Equatable, Sendable {
-    var enabled: Bool
-    var everyMinutes: Int
-    var message: String
-    var minutes: Int
-    var rest: Bool
+package struct OvertimeRule: Codable, Equatable, Sendable {
+    package var enabled: Bool
+    package var everyMinutes: Int
+    package var message: String
+    package var minutes: Int
+    package var rest: Bool
+
+    package init(enabled: Bool, everyMinutes: Int, message: String, minutes: Int, rest: Bool) {
+        self.enabled = enabled
+        self.everyMinutes = everyMinutes
+        self.message = message
+        self.minutes = minutes
+        self.rest = rest
+    }
 
     enum CodingKeys: String, CodingKey {
         case enabled
@@ -29,26 +44,33 @@ struct OvertimeRule: Codable, Equatable, Sendable {
 }
 
 /// A pause at a local clock time. `at` is 24-hour `HH:MM`.
-struct ScheduledItem: Codable, Equatable, Identifiable, Sendable {
-    var id: String
-    var at: String
-    var message: String
-    var minutes: Int
+package struct ScheduledItem: Codable, Equatable, Identifiable, Sendable {
+    package var id: String
+    package var at: String
+    package var message: String
+    package var minutes: Int
+
+    package init(id: String, at: String, message: String, minutes: Int) {
+        self.id = id
+        self.at = at
+        self.message = message
+        self.minutes = minutes
+    }
 }
 
-struct BreakPlan: Codable, Equatable {
+package struct BreakPlan: Codable, Equatable {
     /// Off means no pause of any kind.
-    var enabled: Bool
-    var everyMinutes: Int
-    var items: [BreakItem]
+    package var enabled: Bool
+    package var everyMinutes: Int
+    package var items: [BreakItem]
     /// Which pause comes next. Kept on this Mac only; it is not synced.
-    var cursor: Int
+    package var cursor: Int
     /// The every-few-minutes pause, separately from the other kinds.
-    var recurringEnabled: Bool
-    var overtime: OvertimeRule
-    var scheduled: [ScheduledItem]
+    package var recurringEnabled: Bool
+    package var overtime: OvertimeRule
+    package var scheduled: [ScheduledItem]
 
-    init(
+    package init(
         enabled: Bool = true,
         everyMinutes: Int,
         items: [BreakItem],
@@ -68,7 +90,7 @@ struct BreakPlan: Codable, Equatable {
 
     // Plans saved before the on/off switch existed have no `enabled` key,
     // and plans saved before the newer kinds have none of theirs. A stored `session` key is ignored.
-    init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         everyMinutes = try container.decode(Int.self, forKey: .everyMinutes)
@@ -149,7 +171,7 @@ struct BreakPlan: Codable, Equatable {
 
     static let storageKey = "breakPlan"
 
-    static var standard: BreakPlan {
+    package static var standard: BreakPlan {
         BreakPlan(
             everyMinutes: 15,
             items: [
@@ -159,7 +181,7 @@ struct BreakPlan: Codable, Equatable {
         )
     }
 
-    static func load(defaults: UserDefaults = .standard) -> BreakPlan {
+    static func load(defaults: UserDefaults = LocalMachine.defaults) -> BreakPlan {
         guard let data = defaults.data(forKey: storageKey),
               let plan = try? JSONDecoder().decode(BreakPlan.self, from: data),
               !plan.items.isEmpty,
@@ -168,7 +190,7 @@ struct BreakPlan: Codable, Equatable {
         return plan
     }
 
-    func save(defaults: UserDefaults = .standard) {
+    func save(defaults: UserDefaults = LocalMachine.defaults) {
         guard let data = try? JSONEncoder().encode(self) else { return }
         defaults.set(data, forKey: BreakPlan.storageKey)
     }

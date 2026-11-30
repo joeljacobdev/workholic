@@ -1,20 +1,14 @@
 import AppKit
 import WebKit
+import WorkholicApp
 
 /// The app's own window: the web dashboard and settings, signed in with this Mac's session.
 /// One page serves the browser, the phone, and the Mac, so the three cannot drift apart.
 /// The page shows a "This Mac" panel only here, and talks back through the `workholic` handler.
 @MainActor
 final class AppWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate {
-    /// What the page asked the Mac to do.
-    enum Request {
-        case openAtLogin(Bool)
-        case logOut
-        /// The page saved something the Mac reads, such as breaks or the limit.
-        case saved
-        /// Unpausing asks for this Mac's password.
-        case pauseLocks(Bool)
-    }
+    /// What the page asked the Mac to do. Shared with the model, which handles it.
+    typealias Request = WindowRequest
 
     var onRequest: ((Request) -> Void)?
     private var window: NSWindow?

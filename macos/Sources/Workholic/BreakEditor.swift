@@ -1,4 +1,5 @@
 import AppKit
+import WorkholicApp
 import WorkholicCore
 
 /// Edits every kind of pause: every few minutes, past the daily limit, and at set times.

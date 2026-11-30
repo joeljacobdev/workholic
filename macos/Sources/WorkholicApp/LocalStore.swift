@@ -1,5 +1,9 @@
 import Foundation
+#if canImport(SQLite3)
 import SQLite3
+#else
+import CSQLite
+#endif
 import WorkholicCore
 
 struct StoredInterval: Sendable, Equatable {
@@ -14,7 +18,7 @@ struct StoredInterval: Sendable, Equatable {
 }
 
 @MainActor
-final class LocalStore {
+package final class LocalStore {
     private var db: OpaquePointer?
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
     private(set) var open: OpenSlice?
@@ -27,13 +31,8 @@ final class LocalStore {
         var input_ms: Int64
     }
 
-    init() throws {
-        let root = try FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        ).appendingPathComponent("tech.joeljacob.workholic", isDirectory: true)
+    package init() throws {
+        let root = LocalMachine.folder
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let path = root.appendingPathComponent("capture.db").path
         if sqlite3_open(path, &db) != SQLITE_OK {
