@@ -1,0 +1,95 @@
+/* The cover copies the Mac's: black, a grey title, quiet lines, buttons at the bottom. */
+.workholic-cover {
+  background-color: #000000;
+}
+
+.workholic-backdrop {
+  background-color: rgba(0, 0, 0, 0.5);
+}
+
+.workholic-cover-middle {
+  spacing: 10px;
+}
+
+.workholic-cover-foot {
+  width: 280px;
+  spacing: 10px;
+  padding-bottom: 60px;
+}
+
+.workholic-title {
+  font-size: 30px;
+  font-weight: 500;
+  color: #808080;
+  text-align: center;
+}
+
+.workholic-line {
+  font-size: 15px;
+  color: #6b6b6b;
+  text-align: center;
+}
+
+.workholic-clock {
+  font-size: 14px;
+  font-feature-settings: "tnum";
+  text-align: center;
+}
+
+.workholic-cover .workholic-clock {
+  color: #6b6b6b;
+}
+
+.workholic-error {
+  color: #e0645c;
+  text-align: center;
+}
+
+.workholic-cover-buttons {
+  spacing: 8px;
+}
+
+.workholic-cover-button {
+  font-size: 15px;
+  color: #737373;
+  padding: 8px 16px;
+  border-radius: 8px;
+}
+
+.workholic-cover-button:default {
+  color: #b3b3b3;
+  font-weight: 500;
+  border: 1px solid #4d4d4d;
+}
+
+.workholic-cover-button:hover,
+.workholic-cover-button:focus {
+  color: #d9d9d9;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.workholic-cover .workholic-field {
+  background-color: #1a1a1a;
+  color: #d9d9d9;
+}
+
+.workholic-dialog {
+  width: 26em;
+}
+
+.workholic-dialog .workholic-field {
+  padding: 9px;
+}
+
+.workholic-dialog .workholic-clock {
+  font-size: 22px;
+}
+
+.workholic-gauge {
+  width: 18px;
+  height: 18px;
+}
+
+.workholic-label {
+  padding-left: 4px;
+}

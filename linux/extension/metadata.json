@@ -1,0 +1,7 @@
+{
+  "uuid": "workholic@joeljacob.tech",
+  "name": "Workholic",
+  "description": "Draws Workholic's covers, dialogs and top-bar menu, and tells the Workholic app what the desktop is doing. Holds no rules of its own.",
+  "shell-version": ["50"],
+  "session-modes": ["user", "unlock-dialog"]
+}
