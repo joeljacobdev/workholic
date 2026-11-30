@@ -165,7 +165,9 @@ Left:
 - [x] Commit, merge into `main`.
 - [ ] Not yet seen in the owner's own session: GNOME loads it only after a log out and in.
 
-### 3. One Swift codebase for Mac and Linux: about 30% done (uncommitted, worktree `agent-a8bb32bd86ed20a92`)
+### 3. One Swift codebase for Mac and Linux: about 30% done (branch `linux-app-wip`, pushed; worktree `agent-a8bb32bd86ed20a92`)
+The work so far is committed on the branch `linux-app-wip`, on top of `main`, and pushed. It is kept off `main`
+because it does not build yet, and `make install` on the Mac builds from `main`.
 Done: shared files moved into `Sources/WorkholicApp/` (AppModel, ApiClient, ApiOrigin, LocalStore, PlanStore,
 TokenStore, BreakPlan, the shutdown script runner); `Platform.swift` with the protocols AppModel uses (system
 hooks, break cover, pause cover, breaks editor, app window, dimming, staying awake, shutdown warning);
@@ -178,7 +180,7 @@ Left:
       extension through `gdbus`, `~/.config/workholic/` for files, children ended on quit.
 - [ ] `linux/workholic.service` and `make install` choosing Linux (B4).
 - [ ] `swift build` and `swift test` on Linux; run the binary once without the extension and stop it cleanly.
-- [ ] Commit, merge into `main`, remove the worktree.
+- [ ] Commit on `linux-app-wip`, merge into `main`, delete the branch, remove the worktree.
 
 ### 4. Time-off rules in the shared Swift rules: not started (waits for 3)
 The failing Swift tests are on `main` in `macos/Tests/WorkholicTests/AccountPlanTests.swift`.
