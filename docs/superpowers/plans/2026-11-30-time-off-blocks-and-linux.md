@@ -156,11 +156,14 @@ Left:
 `linux/extension/`: `metadata.json`, `extension.js` (263 lines, D-Bus service), `surface.js` (235 lines, covers and
 dialogs), `stylesheet.css`. It stopped in the middle of moving code from `extension.js` into `surface.js`.
 Left:
-- [ ] Finish that move (the import in `extension.js`), syntax-check both files.
-- [ ] Check every part of the D-Bus contract in B3 is there: `State`, `Show`, `Hide`, `SetMenu`, `Pressed`, and
-      the 90-second safety that hides everything when the app stops calling.
-- [ ] Try it in a nested GNOME Shell if one starts here; otherwise it is first seen after a log out and in.
-- [ ] Commit, merge into `main`, remove the worktree.
+- [x] Finish that move (the import in `extension.js`), syntax-check both files.
+- [x] Every part of the D-Bus contract is there and was used in a headless GNOME Shell 50 on its own session
+      bus (`dbus-run-session`, `GSETTINGS_BACKEND=keyfile`, `gnome-shell --headless --virtual-monitor 1280x800
+      --unsafe-mode`): `State` answers, `SetMenu`, the time-off cover and the login dialog draw (screenshots
+      looked at), typing and Enter send `Pressed('login','login',{"username":"ab",…})`, and after 90 s
+      without calls the cover, menu and keyboard grab are gone.
+- [x] Commit, merge into `main`.
+- [ ] Not yet seen in the owner's own session: GNOME loads it only after a log out and in.
 
 ### 3. One Swift codebase for Mac and Linux: about 30% done (uncommitted, worktree `agent-a8bb32bd86ed20a92`)
 Done: shared files moved into `Sources/WorkholicApp/` (AppModel, ApiClient, ApiOrigin, LocalStore, PlanStore,
