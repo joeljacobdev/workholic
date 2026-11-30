@@ -12,8 +12,18 @@ final class AccountPlanTests: XCTestCase {
         [AccountPlan.DatedBlocks(day: day, blocks: blocks)]
     }
 
+    /// Blocks of work, the way plans behaved before time off. The time-off rules are tested at the end.
     private var planner: AccountPlan {
-        AccountPlan(dates: dated(workday), shutdown: .planEnd)
+        var plan = AccountPlan(dates: dated(workday), shutdown: .planEnd)
+        plan.blocksAre = .work
+        return plan
+    }
+
+    /// Time off: the same dates, but the blocks are the time not worked.
+    private var timeOff: AccountPlan {
+        var plan = planner
+        plan.blocksAre = .off
+        return plan
     }
 
     func testReadsTheServersShape() {
@@ -105,13 +115,13 @@ final class AccountPlanTests: XCTestCase {
 
     func testUnlockLastsUntilTheNextBlock() {
         let day = "2026-10-26"
-        let pass = unlockPass(workday, day: day, minute: 730)
+        let pass = unlockPass(planner, workday, day: day, minute: 730)
         XCTAssertEqual(pass.untilMinute, 780)
         XCTAssertFalse(plannerCovers(planner, blocks: workday, day: day, minute: 779, pass: pass))
         XCTAssertFalse(plannerCovers(planner, blocks: workday, day: day, minute: 800, pass: pass), "inside the block")
         XCTAssertTrue(plannerCovers(planner, blocks: workday, day: day, minute: 1100, pass: pass), "the next gap covers again")
-        XCTAssertEqual(unlockPass(workday, day: day, minute: 1100).untilMinute, 1440, "after the last block, for the rest of the day")
-        XCTAssertTrue(plannerCovers(planner, blocks: workday, day: "2026-10-27", minute: 480, pass: unlockPass(workday, day: day, minute: 1100)),
+        XCTAssertEqual(unlockPass(planner, workday, day: day, minute: 1100).untilMinute, 1440, "after the last block, for the rest of the day")
+        XCTAssertTrue(plannerCovers(planner, blocks: workday, day: "2026-10-27", minute: 480, pass: unlockPass(planner, workday, day: day, minute: 1100)),
                       "a pass ends with its day")
     }
 
@@ -125,8 +135,8 @@ final class AccountPlanTests: XCTestCase {
     private let blockDay = "2026-12-01"
     private let freeDay = "2026-12-02"
 
-    private func datesPlan(outside: String = "pause", shutdown: String = "plan_end", delay: Int = 30) -> AccountPlan? {
-        decode(#"{"dates":[{"day":"2026-12-01","blocks":[[540,720],[780,1080]]}],"outside":"\#(outside)","shutdown":"\#(shutdown)","at":null,"delay_minutes":\#(delay),"command":null,"scope":"all","each":{}}"#)
+    private func datesPlan(outside: String = "pause", shutdown: String = "plan_end", delay: Int = 30, blocksAre: String = "work") -> AccountPlan? {
+        decode(#"{"dates":[{"day":"2026-12-01","blocks":[[540,720],[780,1080]]}],"blocks_are":"\#(blocksAre)","outside":"\#(outside)","shutdown":"\#(shutdown)","at":null,"delay_minutes":\#(delay),"command":null,"scope":"all","each":{}}"#)
     }
 
     func testPlanWithOnlyDatesIsRead() {
@@ -156,9 +166,9 @@ final class AccountPlanTests: XCTestCase {
 
     func testTheLimitAppliesOnlyOnDaysWithoutBlocks() {
         guard let plan = datesPlan() else { return XCTFail("a plan with dates decodes") }
-        XCTAssertFalse(limitApplies(blocksOn(plan, day: blockDay)), "on a block date only the blocks count")
-        XCTAssertTrue(limitApplies(blocksOn(plan, day: freeDay)))
-        XCTAssertTrue(limitApplies([]))
+        XCTAssertFalse(limitApplies(plan, blocksOn(plan, day: blockDay)), "on a block date only the blocks count")
+        XCTAssertTrue(limitApplies(plan, blocksOn(plan, day: freeDay)))
+        XCTAssertTrue(limitApplies(plan, []))
     }
 
     func testLeavingTheGapsAloneStillNeverCoversOnABlockDate() {
@@ -172,7 +182,7 @@ final class AccountPlanTests: XCTestCase {
                        "on a block date, the last block's end")
         XCTAssertEqual(planShutdownRule(plan, blocks: blocksOn(plan, day: freeDay)), ShutdownRule(when: .limit, delayMinutes: 30),
                        "on any other day, after the limit")
-        guard let midnight = decode(#"{"dates":[{"day":"2026-12-01","blocks":[[1200,1440]]}],"shutdown":"plan_end"}"#) else { return XCTFail("decodes") }
+        guard let midnight = decode(#"{"dates":[{"day":"2026-12-01","blocks":[[1200,1440]]}],"blocks_are":"work","shutdown":"plan_end"}"#) else { return XCTFail("decodes") }
         XCTAssertEqual(planShutdownRule(midnight, blocks: blocksOn(midnight, day: blockDay))?.after, "23:59")
     }
 
@@ -182,6 +192,70 @@ final class AccountPlanTests: XCTestCase {
         XCTAssertEqual(planShutdownRule(timed, blocks: blocksOn(timed, day: blockDay)), ShutdownRule(when: .time, after: "21:30"))
         XCTAssertEqual(planShutdownRule(timed, blocks: blocksOn(timed, day: freeDay)), ShutdownRule(when: .time, after: "21:30"))
         XCTAssertNil(planShutdownRule(off, blocks: blocksOn(off, day: blockDay)))
+    }
+
+    // Time off: the blocks are the time not worked. Every day follows the daily limit, the screen is
+    // covered during a block (when set to pause), and a password unlock lasts to the end of the block.
+    func testWhatTheBlocksMeanIsRead() {
+        XCTAssertEqual(decode(#"{"dates":[],"blocks_are":"off"}"#)?.blocksAre, .off)
+        XCTAssertEqual(decode(#"{"dates":[],"blocks_are":"work"}"#)?.blocksAre, .work)
+        XCTAssertEqual(decode(#"{"dates":[]}"#)?.blocksAre, .off, "a plan without it is time off")
+        XCTAssertNil(decode(#"{"dates":[],"blocks_are":"both"}"#), "anything else is no plan")
+    }
+
+    func testInTimeOffTheLimitAppliesEveryDay() {
+        XCTAssertEqual(timeOff.blocksAre, .off)
+        XCTAssertTrue(limitApplies(timeOff, workday), "even on a date with blocks")
+        XCTAssertTrue(limitApplies(timeOff, []))
+        XCTAssertFalse(limitApplies(planner, workday), "while blocks of work still replace the limit")
+    }
+
+    func testInTimeOffTheScreenIsCoveredInsideABlockOnly() {
+        let day = "2026-10-26"
+        XCTAssertTrue(plannerCovers(timeOff, blocks: workday, day: day, minute: 540), "a block starts on its minute")
+        XCTAssertTrue(plannerCovers(timeOff, blocks: workday, day: day, minute: 600))
+        XCTAssertFalse(plannerCovers(timeOff, blocks: workday, day: day, minute: 720), "and ends on its last")
+        XCTAssertFalse(plannerCovers(timeOff, blocks: workday, day: day, minute: 750), "between blocks")
+        XCTAssertFalse(plannerCovers(timeOff, blocks: workday, day: day, minute: 480), "before the first block")
+        XCTAssertFalse(plannerCovers(timeOff, blocks: workday, day: day, minute: 1200), "after the last")
+        XCTAssertFalse(plannerCovers(timeOff, blocks: [], day: day, minute: 600), "a day without blocks has no time off")
+        var leftAlone = timeOff
+        leftAlone.outside = .none
+        XCTAssertFalse(plannerCovers(leftAlone, blocks: workday, day: day, minute: 600), "not covering during time off")
+    }
+
+    func testInTimeOffAPassUncoversTheBlock() {
+        let day = "2026-10-26"
+        let pass = morePass(day: day, minute: 600)
+        XCTAssertFalse(plannerCovers(timeOff, blocks: workday, day: day, minute: 614, pass: pass))
+        XCTAssertTrue(plannerCovers(timeOff, blocks: workday, day: day, minute: 615, pass: pass))
+        XCTAssertTrue(plannerCovers(timeOff, blocks: workday, day: "2026-10-27", minute: 600, pass: pass), "a pass ends with its day")
+    }
+
+    func testInTimeOffUnlockLastsUntilTheBlockEnds() {
+        let day = "2026-10-26"
+        let pass = unlockPass(timeOff, workday, day: day, minute: 600)
+        XCTAssertEqual(pass.untilMinute, 720, "the end of the current block, not the start of the next")
+        XCTAssertFalse(plannerCovers(timeOff, blocks: workday, day: day, minute: 719, pass: pass))
+        XCTAssertEqual(unlockPass(timeOff, workday, day: day, minute: 800).untilMinute, 1080, "in the second block")
+        XCTAssertEqual(unlockPass(timeOff, [[0, 1440]], day: day, minute: 600).untilMinute, 1440)
+    }
+
+    func testInTimeOffTheShutdownAfterThePlanIsTheLimitEveryDay() {
+        var plan = timeOff
+        plan.delayMinutes = 30
+        XCTAssertEqual(planShutdownRule(plan, blocks: workday), ShutdownRule(when: .limit, delayMinutes: 30), "even on a date with blocks")
+        XCTAssertEqual(planShutdownRule(plan, blocks: []), ShutdownRule(when: .limit, delayMinutes: 30))
+        XCTAssertEqual(planShutdownRule(plan, blocks: [[1200, 1440]]), ShutdownRule(when: .limit, delayMinutes: 30))
+        plan.shutdown = .time
+        plan.at = 1290
+        XCTAssertEqual(planShutdownRule(plan, blocks: workday), ShutdownRule(when: .time, after: "21:30"), "a set time is a set time")
+    }
+
+    func testTwelveBlocksOnADate() {
+        func blocks(_ count: Int) -> [[Int]] { (0..<count).map { [$0 * 100, $0 * 100 + 50] } }
+        XCTAssertTrue(validAccountPlan(AccountPlan(dates: dated(blocks(12)))))
+        XCTAssertFalse(validAccountPlan(AccountPlan(dates: dated(blocks(13)))))
     }
 
     func testDatesAreCheckedAgainOnTheMac() {
