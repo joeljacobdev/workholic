@@ -80,7 +80,7 @@ function render() {
   const label = host.dateText(day);
   $("day-editor-date").value = day;
   $("day-editor-day").setAttribute("aria-label", `Blocks on ${label}`);
-  const off = host.blocksAreOff();
+  const off = host.blocksAreOff(day);
   $("day-editor-summary").textContent = list.length
     ? `${formatDuration(plannedMs(list))} ${off ? "time off" : "planned"}`
     : off ? "No time off. This day follows the daily limit." : "No blocks. This day follows the daily limit.";

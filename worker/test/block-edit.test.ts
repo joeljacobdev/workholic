@@ -147,7 +147,7 @@ test("touching blocks are allowed", () => {
   assert.deepEqual(done(create([[600, 660]], 660, 720)), [[600, 660], [660, 720]]);
   assert.deepEqual(done(create([[600, 660]], 540, 600)), [[540, 600], [600, 660]]);
   assert.deepEqual(done(setExact([[600, 660], [720, 780]], 1, 660, 780)), [[600, 660], [660, 780]]);
-  assert.notEqual(readDayPlan({ dates: [{ day: "2026-12-01", blocks: [[600, 660], [660, 720]] }] }), "invalid");
+  assert.notEqual(readDayPlan({ dates: [{ day: "2026-12-01", blocks_are: "work", blocks: [[600, 660], [660, 720]] }] }), "invalid");
 });
 
 test("a ninth block is refused", () => {
@@ -233,7 +233,7 @@ function run(seed: number, withExact: boolean) {
     assertValid(blocks, withExact ? 1 : 15);
     if (!withExact) for (const [start, end] of blocks) assert.ok(start % 15 === 0 && end % 15 === 0, `off the step: ${start}-${end}`);
     if (blocks.length) {
-      const plan = readDayPlan({ dates: [{ day: "2026-12-01", blocks }] });
+      const plan = readDayPlan({ dates: [{ day: "2026-12-01", blocks_are: "work", blocks }] });
       assert.notEqual(plan, "invalid", `the server refuses ${JSON.stringify(blocks)} (seed ${seed}, step ${step})`);
     }
   }

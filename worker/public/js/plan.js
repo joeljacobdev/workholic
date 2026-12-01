@@ -78,9 +78,12 @@ export function blocksOn(plan, key) {
   return plan.dates.find((entry) => entry.day === key)?.blocks ?? [];
 }
 
-/** The blocks of time to work on a date, or none: only then do blocks replace the daily limit. In time off every day follows it. */
+/** What a date's blocks mean: each saved date keeps its own; a date without blocks takes the switch. */
+const kindOn = (plan, key) => plan.dates.find((entry) => entry.day === key)?.blocks_are ?? plan.blocks_are;
+
+/** The blocks of time to work on a date, or none: only then do blocks replace the daily limit. A date of time off follows it. */
 export function workBlocksOn(plan, key) {
-  return plan.blocks_are === "work" ? blocksOn(plan, key) : [];
+  return kindOn(plan, key) === "work" ? blocksOn(plan, key) : [];
 }
 
 /** The plan as the server sent it with the settings; the server fills in its default until one is saved. */
@@ -123,29 +126,34 @@ function coversNow(plan, key) {
   if (plan.outside !== "pause" || blocks.length === 0) return false;
   const now = minuteOfDay();
   const inside = blocks.some(([start, end]) => start <= now && now < end);
-  return plan.blocks_are === "off" ? inside : !inside;
+  return kindOn(plan, key) === "off" ? inside : !inside;
 }
 
 // ---- The dates ----
 // The day editor (day-editor.js) changes one date's blocks; the group shows one row per date.
+// Each date keeps what its blocks mean, so flipping the switch changes only dates added after it.
 
-const draftBlocks = (day) => draft.get(day) ?? [];
+const draftBlocks = (day) => draft.get(day)?.blocks ?? [];
+const draftKind = (day) => draft.get(day)?.blocks_are ?? blocksAre();
+/** "work" when the switch or any date has blocks of work, so lines about every day stay true. */
+const anyWork = () => (blocksAre() === "work" || [...draft.values()].some((entry) => entry.blocks_are === "work") ? "work" : "off");
 
 function setDraftBlocks(day, blocks) {
-  if (blocks.length) draft.set(day, blocks);
+  if (blocks.length) draft.set(day, { blocks_are: draftKind(day), blocks });
   else draft.delete(day);
   showParts();
 }
 
 /** The edited dates, soonest first. */
-const draftDates = () => [...draft.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([day, blocks]) => ({ day, blocks }));
+const draftDates = () => [...draft.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([day, entry]) => ({ day, ...entry }));
 
-/** One row per date: the date, then its blocks. Pressing it opens the day editor on that date. */
+/** One row per date: the date, then its blocks, named when they mean the other kind than the switch. Pressing it opens the day editor on that date. */
 function renderDates() {
-  $("plan-dates").replaceChildren(...draftDates().map(({ day, blocks }) => {
+  $("plan-dates").replaceChildren(...draftDates().map(({ day, blocks_are, blocks }) => {
     const row = el("button", "cell date-row");
     row.type = "button";
-    row.append(el("span", "cell-label", dateText(day)), el("span", "value", blocks.map(blockText).join(", ")));
+    const kind = blocks_are === blocksAre() ? "" : blocks_are === "off" ? "Time off: " : "Work: ";
+    row.append(el("span", "cell-label", dateText(day)), el("span", "value", kind + blocks.map(blockText).join(", ")));
     row.addEventListener("click", () => openDayEditor(day));
     return row;
   }));
@@ -277,7 +285,7 @@ function fill() {
     $("limit-hours").value = $("limit-minutes").value = "";
   }
   draft.clear();
-  for (const { day, blocks } of plan.dates) draft.set(day, blocks);
+  for (const { day, blocks_are, blocks } of plan.dates) draft.set(day, { blocks_are, blocks });
   $("plan-blocks-off").checked = plan.blocks_are !== "work";
   $("plan-outside").value = plan.outside;
   $("plan-scope").value = plan.scope;
@@ -376,7 +384,8 @@ function setShutdownOptions(select) {
 function labelPlanEnd(plan, key, select) {
   const option = [...select.options].find((entry) => entry.value === "plan_end");
   if (!option) return;
-  const at = plan ? shutdownMinute({ ...plan, scope: "all", shutdown: "plan_end" }, key) : null;  const label = WORDS[blocksAre()].planEnd;
+  const at = plan ? shutdownMinute({ ...plan, scope: "all", shutdown: "plan_end" }, key) : null;
+  const label = WORDS[anyWork()].planEnd;
   option.textContent = at === null ? label : `${label} (${hhmm(at)})`;
 }
 
@@ -401,9 +410,9 @@ function showParts() {
   }
   const words = WORDS[blocksAre()];
   $("plan-outside-label").textContent = words.during;
-  $("plan-limit-note").textContent = words.limitNote;
+  $("plan-limit-note").textContent = WORDS[anyWork()].limitNote;
   $("info-outside").textContent = words.outsideInfo;
-  $("info-overtime-end").textContent = words.planEnd;
+  $("info-overtime-end").textContent = WORDS[anyWork()].planEnd;
   renderDates();
   $("date-add").disabled = draft.size >= MAX_DATES;
   const result = read();
@@ -456,7 +465,7 @@ async function soonWarnings(plan, limitMs, key) {
     }
   }
   if (coversNow(plan, key) && !coversNow(saved.plan, key)) {
-    warnings.push(`${WORDS[plan.blocks_are].covering} ${CHECK_IN}.`);
+    warnings.push(`${WORDS[kindOn(plan, key)].covering} ${CHECK_IN}.`);
   }
   return warnings;
 }
@@ -522,5 +531,5 @@ export function initPlan() {
   form.addEventListener("change", showParts);
   $("date-add").addEventListener("click", addDate);
   $("plan-discard").addEventListener("click", discard);
-  initDayEditor({ blocksOn: draftBlocks, blocksAreOff: () => blocksAre() === "off", setBlocks: setDraftBlocks, todayKey, dateText, discard });
+  initDayEditor({ blocksOn: draftBlocks, blocksAreOff: (day) => draftKind(day) === "off", setBlocks: setDraftBlocks, todayKey, dateText, discard });
 }

@@ -53,7 +53,8 @@ async function request(path, { method = "GET", token: bearer, bootstrap, body } 
 const child = spawn(
   "npx",
   ["wrangler", "dev", "--port", String(port), "--ip", "127.0.0.1", "--persist-to", persist, "--var", `WORKHOLIC_BOOTSTRAP_TOKEN:${token}`],
-  { cwd: root, stdio: ["ignore", "pipe", "pipe"] },
+  // Its own process group, so stopping it stops the server wrangler starts under it too.
+  { cwd: root, stdio: ["ignore", "pipe", "pipe"], detached: true },
 );
 
 try {
@@ -364,23 +365,27 @@ try {
   const dayIn = (timeZone, ms) => new Intl.DateTimeFormat("en-CA", { timeZone }).format(new Date(ms));
   const todayHere = dayIn(viaSettings.timezone, Date.now());
   const longAgo = dayIn(viaSettings.timezone, Date.now() - 5 * 86_400_000);
-  const dated = { dates: [{ day: longAgo, blocks: [[600, 660]] }, { day: todayHere, blocks: [[540, 1080]] }], shutdown: "plan_end", delay_minutes: 20, blocks_are: "work" };
+  const dated = { dates: [{ day: longAgo, blocks_are: "work", blocks: [[600, 660]] }, { day: todayHere, blocks_are: "work", blocks: [[540, 1080]] }], shutdown: "plan_end", delay_minutes: 20, blocks_are: "work" };
   const sameLimit = await request("/v1/day-plan", { method: "PUT", token: web, body: { plan: dated, limit_ms: 5 * 3_600_000 } });
   assert.equal(sameLimit.status, 200);
-  assert.deepEqual(sameLimit.body.day_plan.dates, [{ day: todayHere, blocks: [[540, 1080]] }], "dates before yesterday are dropped on a save");
+  assert.deepEqual(sameLimit.body.day_plan.dates, [{ day: todayHere, blocks_are: "work", blocks: [[540, 1080]] }], "dates before yesterday are dropped on a save");
   assert.equal((await request(commandsPath, { token: device })).body.shutdown_schedule.after, "18:00", "after the last block, as a clock time for older Macs");
   await request("/v1/day-plan", { method: "PUT", token: web, body: { plan: { ...dated, dates: [] } } });
   assert.deepEqual((await request(commandsPath, { token: device })).body.shutdown_schedule, { when: "limit", after: null, delay_minutes: 20, command: null }, "no blocks today, after the limit");
   // Time off: a Mac that does not say it reads time off gets the plan as work blocks; one that does gets it as saved.
-  const timeOff = { dates: [{ day: todayHere, blocks: [[540, 1080]] }], shutdown: "plan_end", blocks_are: "off" };
+  const timeOff = { dates: [{ day: todayHere, blocks_are: "off", blocks: [[540, 1080]] }], shutdown: "plan_end", blocks_are: "off" };
   assert.equal((await request("/v1/day-plan", { method: "PUT", token: web, body: { plan: timeOff } })).status, 200);
   const asOldMac = (await request(commandsPath, { token: device })).body.day_plan;
   assert.deepEqual(asOldMac.dates, [{ day: todayHere, blocks: [[0, 540], [1080, 1440]] }], "without plan_kinds=off, time off comes as work blocks");
   assert.equal("blocks_are" in asOldMac, false);
   const asNewMac = (await request(`${commandsPath}?plan_kinds=off`, { token: device })).body.day_plan;
-  assert.deepEqual(asNewMac.dates, [{ day: todayHere, blocks: [[540, 1080]] }], "with plan_kinds=off, as saved");
+  assert.deepEqual(asNewMac.dates, [{ day: todayHere, blocks_are: "off", blocks: [[540, 1080]] }], "with plan_kinds=off, as saved");
   assert.equal(asNewMac.blocks_are, "off");
-  const tooMany = Array.from({ length: 61 }, (_, index) => ({ day: dayIn("UTC", Date.UTC(2030, 0, 1) + index * 86_400_000), blocks: [[540, 600]] }));
+  // Flipping the switch to work blocks keeps today's date as time off.
+  const flipped = await request("/v1/day-plan", { method: "PUT", token: web, body: { plan: { ...timeOff, blocks_are: "work" } } });
+  assert.deepEqual(flipped.body.day_plan.dates, [{ day: todayHere, blocks_are: "off", blocks: [[540, 1080]] }], "the date keeps its own meaning");
+  assert.deepEqual((await request(commandsPath, { token: device })).body.day_plan.dates, [{ day: todayHere, blocks: [[0, 540], [1080, 1440]] }], "older Macs still get it as the work around it");
+  const tooMany = Array.from({ length: 61 }, (_, index) => ({ day: dayIn("UTC", Date.UTC(2030, 0, 1) + index * 86_400_000), blocks_are: "off", blocks: [[540, 600]] }));
   assert.equal((await request("/v1/day-plan", { method: "PUT", token: web, body: { plan: { dates: tooMany } } })).body.error, "too_many_dates");
   assert.equal((await request("/v1/day-plan", { method: "PUT", token: web, body: { plan: { mode: "limit" } } })).status, 422, "the old shape is no longer read");
   await request("/v1/day-plan", { method: "PUT", token: web, body: { plan: { dates: [] } } });
@@ -416,5 +421,5 @@ try {
 
   console.log("api ok");
 } finally {
-  child.kill("SIGTERM");
+  process.kill(-child.pid, "SIGTERM");
 }

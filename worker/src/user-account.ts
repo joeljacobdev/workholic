@@ -5,7 +5,7 @@ import { dayKey, dayWindow, daysTouched } from "./day";
 import { restartIfOlder, type CodeVersion } from "./fresh";
 import { creditDay, type DayCredit, type RawInterval } from "./merge";
 import { base64url, sha256Hex } from "./password";
-import { DEFAULT_PLAN, MAX_DATES, legacyShutdown, migrateDayPlan, planForOldMacs, readDayPlan, readDeviceIds, withoutPastDates, type DayPlan, type ShutdownSchedule } from "./plan";
+import { DEFAULT_PLAN, MAX_DATES, legacyShutdown, migrateDayPlan, needsMigration, planForOldMacs, readDayPlan, readDeviceIds, withoutPastDates, type DayPlan, type ShutdownSchedule } from "./plan";
 import { askShutdowns, isComputer, latestShutdown, latestShutdowns, refuseTargets, withdrawShutdown, type ShutdownState } from "./shutdown";
 
 export type { ShutdownState };
@@ -268,9 +268,11 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   /**
-   * Once: a plan saved before dates (weekday and weekend blocks, a mode) or before time off (no
-   * `blocks_are`) is written again in the new shape, as a save would (see `migrateDayPlan`). The old JSON stays in `plan_json_before` as a way
-   * back; nothing reads it. `updated_at_ms` moves on so every Mac fetches the new plan.
+   * Once: a plan saved before dates (weekday and weekend blocks, a mode), before time off (no
+   * `blocks_are`), or before each date kept its meaning is written again in the new shape, as a save
+   * would (see `migrateDayPlan`). The first old JSON stays in `plan_json_before` as a way back; a later
+   * step keeps it, since that step only copies the plan's meaning into its dates. Nothing reads it.
+   * `updated_at_ms` moves on so every computer fetches the new plan.
    */
   private migrateStoredPlan(): void {
     const sql = this.ctx.storage.sql;
@@ -279,7 +281,7 @@ export class UserAccount extends DurableObject<Env> {
     const row = sql.exec<{ plan_json: string; updated_at_ms: number }>("SELECT plan_json, updated_at_ms FROM day_plan WHERE id = 1").toArray()[0];
     if (!row) return;
     const stored = JSON.parse(row.plan_json) as Record<string, unknown>;
-    if (!("mode" in stored) && "blocks_are" in stored) return;
+    if (!needsMigration(stored)) return;
     const timezone = sql.exec<{ timezone: string }>("SELECT timezone FROM user LIMIT 1").toArray()[0]?.timezone ?? "UTC";
     const now = Date.now();
     const plan = migrateDayPlan(stored, dayKey(now, timezone));
@@ -288,7 +290,7 @@ export class UserAccount extends DurableObject<Env> {
       return;
     }
     sql.exec(
-      "UPDATE day_plan SET plan_json_before = plan_json, plan_json = ?, updated_at_ms = ? WHERE id = 1",
+      "UPDATE day_plan SET plan_json_before = COALESCE(plan_json_before, plan_json), plan_json = ?, updated_at_ms = ? WHERE id = 1",
       JSON.stringify(plan),
       Math.max(now, row.updated_at_ms + 1),
     );
@@ -590,7 +592,7 @@ export class UserAccount extends DurableObject<Env> {
     commands: Array<{ command_id: string; kind: string; requested_at_ms: number }>;
     shutdown_schedule: ShutdownSchedule | null;
     day_plan_updated_at_ms: number;
-    day_plan?: DayPlan | Omit<DayPlan, "blocks_are">;
+    day_plan?: DayPlan | ReturnType<typeof planForOldMacs>;
     settings: { idle_threshold_ms: number; limit_ms: number | null; breaks_updated_at_ms: number };
   }>> {
     const device = await this.liveDevice(input.deviceToken, input.pathDeviceId);

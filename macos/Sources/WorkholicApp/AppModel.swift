@@ -173,27 +173,27 @@ package final class AppModel {
     package var statusBadge: String? {
         if isPaused { return "Paused" }
         if covering { return "Break" }
-        if planCovering { return accountPlan.blocksAre == .off ? "Time off" : "Off plan" }
+        if planCovering { return today(Date()).isWork ? "Off plan" : "Time off" }
         return nil
     }
 
     /// Today's looking, across every device: the account's last merge, or this computer if it is ahead.
-    /// It counts against the daily limit, or with blocks of work on a block date, the time they add up to.
+    /// It counts against the daily limit, or on a date of work, the time its blocks add up to.
     package func todayUsage(now: Date = Date()) -> (usedMs: Int64, ceilingMs: Int64?) {
         let range = dayRange(now)
         let local = store.attendedMs(dayStart: range.start, dayEnd: range.end)
-        let blocks = todayBlocks(now)
-        let ceiling = limitApplies(accountPlan, blocks) ? ceilingMs : Int64(plannedMinutes(blocks)) * 60_000
+        let day = today(now)
+        let ceiling = limitApplies(day) ? ceilingMs : Int64(plannedMinutes(day.blocks)) * 60_000
         return (max(syncedCreditedMs ?? 0, local), ceiling)
     }
 
-    /// The plan's blocks for today on this Mac's calendar; none when today is not a block date.
-    private func todayBlocks(_ now: Date) -> [[Int]] {
-        blocksOn(accountPlan, day: civilDay(now))
+    /// Today in the plan on this computer's calendar: its blocks, none when it is no block date, and what they mean.
+    private func today(_ now: Date) -> AccountPlan.DatedBlocks {
+        planDay(accountPlan, day: civilDay(now))
     }
 
     private func todayShutdownRule(now: Date) -> ShutdownRule? {
-        planShutdownRule(accountPlan, blocks: todayBlocks(now), deviceId: deviceId)
+        planShutdownRule(accountPlan, today: today(now), deviceId: deviceId)
     }
 
     private func minuteOfDay(_ now: Date) -> Int {
@@ -296,7 +296,7 @@ package final class AppModel {
     package func menuLines() -> [String] {
         var lines: [String] = []
         let usage = todayUsage()
-        if !limitApplies(accountPlan, todayBlocks(Date())) {
+        if !limitApplies(today(Date())) {
             lines.append("Today: \(formatDuration(usage.usedMs)) of \(formatDuration(usage.ceilingMs ?? 0)) planned")
             lines.append(planLine(now: Date()))
         } else if let ceiling = usage.ceilingMs {
@@ -344,9 +344,9 @@ package final class AppModel {
 
     /// Where today's plan stands: in a block, between them, or done.
     private func planLine(now: Date) -> String {
-        let blocks = todayBlocks(now)
+        let blocks = today(now).blocks
         let minute = minuteOfDay(now)
-        if let block = blocks.first(where: { $0[0] <= minute && minute < $0[1] }) {
+        if let block = blockAt(blocks, minute: minute) {
             return "In a block until \(minuteText(block[1]))."
         }
         let next = nextBlockStart(blocks, minute: minute)
@@ -357,10 +357,11 @@ package final class AppModel {
         return blocks.isEmpty ? "No blocks planned today." : "Today's blocks are done."
     }
 
-    /// In time off, today's time off: now, or the next one. Nil when none is left today.
+    /// On a date of time off, its time off: now, or the next one. Nil when none is left today.
     private func timeOffLine(now: Date) -> String? {
-        guard accountPlan.blocksAre == .off else { return nil }
-        let blocks = todayBlocks(now)
+        let day = today(now)
+        guard !day.isWork else { return nil }
+        let blocks = day.blocks
         let minute = minuteOfDay(now)
         if let block = blockAt(blocks, minute: minute) {
             if let pass = plannerPass, pass.day == civilDay(now), minute < pass.untilMinute {
@@ -371,11 +372,12 @@ package final class AppModel {
         return nextBlockStart(blocks, minute: minute).map { "Time off at \(minuteText($0))." }
     }
 
-    /// The plan's cover. In time off its plain button unlocks with the password until the block ends;
-    /// with blocks of work, until the next block.
+    /// The plan's cover. On a date of time off its plain button unlocks with the password until the
+    /// block ends; on a date of work, until the next block.
     private func planFace(now: Date) -> CoverFace {
-        if accountPlan.blocksAre == .off {
-            let end = blockAt(todayBlocks(now), minute: minuteOfDay(now)).map { min($0[1], 1439) } ?? 1439
+        let day = today(now)
+        if !day.isWork {
+            let end = blockAt(day.blocks, minute: minuteOfDay(now)).map { min($0[1], 1439) } ?? 1439
             return CoverFace(
                 title: "Time off",
                 note: "Time off until \(minuteText(end)). This time is not counted.",
@@ -384,7 +386,7 @@ package final class AppModel {
                 unpause: "Unlock until \(minuteText(end))"
             )
         }
-        let next = nextBlockStart(todayBlocks(now), minute: minuteOfDay(now))
+        let next = nextBlockStart(day.blocks, minute: minuteOfDay(now))
         return CoverFace(
             title: "Outside your plan",
             note: next.map { "Next block at \(minuteText($0)). This time is not counted." }
@@ -402,9 +404,7 @@ package final class AppModel {
     /// A break, a call, or a pause of one's own comes first; the cover waits for them. It does not keep
     /// the computer awake or lock the keyboard.
     private func checkPlanCover(now: Date) {
-        let covers = plannerCovers(
-            accountPlan, blocks: todayBlocks(now), day: civilDay(now), minute: minuteOfDay(now), pass: plannerPass
-        )
+        let covers = plannerCovers(accountPlan, today: today(now), minute: minuteOfDay(now), pass: plannerPass)
         if !covers {
             lowerPlanCover()
             return
@@ -493,7 +493,7 @@ package final class AppModel {
         case .peek: peek()
         case .planUnlock:
             let now = Date()
-            grantPass(unlockPass(accountPlan, todayBlocks(now), day: civilDay(now), minute: minuteOfDay(now)))
+            grantPass(unlockPass(today(now), minute: minuteOfDay(now)))
         }
     }
 
@@ -505,7 +505,7 @@ package final class AppModel {
         guard system.canCheckPassword() else { return proceed(next) }
         pendingUnlock = next
         let word = LocalMachine.word
-        let during = accountPlan.blocksAre == .off ? "during time off" : "outside your plan"
+        let during = today(Date()).isWork ? "outside your plan" : "during time off"
         let caption = next == .planUnlock ? "Enter your \(word) password to use it \(during)" : "Enter your \(word) password to unlock"
         pauseOverlay.askPassword(caption: caption)
     }
@@ -1069,9 +1069,9 @@ package final class AppModel {
         return Int64(seconds) * 1_000
     }
 
-    /// The daily limit: every day in time off; with blocks of work, only on a day without blocks.
+    /// The daily limit: on a date of time off and on a day without blocks; not on a date of work.
     private func committedMs(now: Date) -> Int64? {
-        limitApplies(accountPlan, todayBlocks(now)) ? ceilingMs : nil
+        limitApplies(today(now)) ? ceilingMs : nil
     }
 
     package func scheduleSync() {

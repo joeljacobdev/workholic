@@ -13,9 +13,16 @@
  */
 export type Block = [number, number];
 
-/** One chosen date and its blocks. A date without blocks is not entered. */
+/** What a date's blocks mean: "off" is time off, "work" is time to work. */
+export type BlocksAre = "off" | "work";
+
+/**
+ * One chosen date, what its blocks mean, and its blocks. A date without blocks is not entered. Each date
+ * keeps its own meaning, so flipping the plan's switch changes no date already saved.
+ */
 export interface DatedBlocks {
   day: string;
+  blocks_are: BlocksAre;
   blocks: Block[];
 }
 
@@ -32,8 +39,8 @@ export interface MacShutdown {
 }
 
 export interface DayPlan extends MacShutdown {
-  /** What the blocks mean: "off" is time off (the default), "work" is time to work. A plan saved without it reads "off". */
-  blocks_are: "off" | "work";
+  /** The switch: what a new date's blocks mean, "off" (the default) or "work". A plan saved without it reads "off". */
+  blocks_are: BlocksAre;
   /** Soonest first, no date twice. */
   dates: DatedBlocks[];
   /** Outside the blocks, on a block date: cover the screen, or leave it alone. */
@@ -105,18 +112,19 @@ function readBlocks(value: unknown): Block[] | null {
   return blocks;
 }
 
-/** The chosen dates: soonest first, no date twice, each with at least one block, at most MAX_DATES. */
+/** The chosen dates: soonest first, no date twice, each saying what its blocks mean, each with at least one block, at most MAX_DATES. */
 function readDates(value: unknown): DatedBlocks[] | null {
   if (!Array.isArray(value) || value.length > MAX_DATES) return null;
   const dates: DatedBlocks[] = [];
   let previous = "";
   for (const entry of value) {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
-    const { day, blocks: raw } = entry as Record<string, unknown>;
+    const { day, blocks_are: kind, blocks: raw } = entry as Record<string, unknown>;
     if (typeof day !== "string" || !DAY.test(day) || day <= previous) return null;
+    if (kind !== "off" && kind !== "work") return null;
     const blocks = readBlocks(raw);
     if (!blocks || blocks.length === 0) return null;
-    dates.push({ day, blocks });
+    dates.push({ day, blocks_are: kind, blocks });
     previous = day;
   }
   return dates;
@@ -185,6 +193,12 @@ export function blocksOn(plan: DayPlan, day: string): Block[] {
   return plan.dates.find((entry) => entry.day === day)?.blocks ?? [];
 }
 
+/** The blocks of time to work on `day`, or none: only those replace the daily limit. */
+export function workBlocksOn(plan: DayPlan, day: string): Block[] {
+  const entry = plan.dates.find((date) => date.day === day);
+  return entry?.blocks_are === "work" ? entry.blocks : [];
+}
+
 /** The stretches of the day outside `blocks` (in order, not overlapping): what a block of work leaves as time off, and the other way round. */
 export function gapsOf(blocks: Block[]): Block[] {
   const gaps: Block[] = [];
@@ -197,18 +211,27 @@ export function gapsOf(blocks: Block[]): Block[] {
   return gaps;
 }
 
-/** The dates with each date's blocks swapped for the gaps between them; a date left with no gap is dropped. */
-function flipDates(dates: DatedBlocks[]): DatedBlocks[] {
-  return dates.map(({ day, blocks }) => ({ day, blocks: gapsOf(blocks) })).filter((entry) => entry.blocks.length > 0);
+/** Blocks swapped for the gaps between them, as `kind`; a date left with no gap is dropped. */
+function flipDates(dates: { day: string; blocks: Block[] }[], kind: BlocksAre): DatedBlocks[] {
+  return dates.map(({ day, blocks }) => ({ day, blocks_are: kind, blocks: gapsOf(blocks) })).filter((entry) => entry.blocks.length > 0);
+}
+
+/** A date as Macs before time off read it: work blocks only, no `blocks_are`. */
+export interface OldMacDate {
+  day: string;
+  blocks: Block[];
 }
 
 /**
- * The plan as Macs before time off read it: without `blocks_are`, and time off sent as the work
- * blocks around it. A plan of work blocks goes as it is.
+ * The plan as Macs before time off read it: without `blocks_are`, a date of time off sent as the work
+ * blocks around it, and a date of work as it is.
  */
-export function planForOldMacs(plan: DayPlan): Omit<DayPlan, "blocks_are"> {
-  const { blocks_are, ...rest } = plan;
-  return blocks_are === "off" ? { ...rest, dates: flipDates(plan.dates) } : rest;
+export function planForOldMacs(plan: DayPlan): Omit<DayPlan, "blocks_are" | "dates"> & { dates: OldMacDate[] } {
+  const { blocks_are: _switch, ...rest } = plan;
+  const dates = plan.dates
+    .map(({ day, blocks_are: kind, blocks }) => ({ day, blocks: kind === "off" ? gapsOf(blocks) : blocks }))
+    .filter((entry) => entry.blocks.length > 0);
+  return { ...rest, dates };
 }
 
 /** The day before a "YYYY-MM-DD" day. */
@@ -242,8 +265,8 @@ export function legacyShutdown(plan: DayPlan, day: string, deviceId?: string): S
     case "time":
       return { when: "time", after: clock(own.at ?? 0), delay_minutes: 0, command };
     case "plan_end": {
-      // In time off every day follows the limit, block date or not.
-      const blocks = plan.blocks_are === "off" ? [] : blocksOn(plan, day);
+      // Only a date of work ends with its last block; every other day follows the limit.
+      const blocks = workBlocksOn(plan, day);
       if (blocks.length === 0) return { when: "limit", after: null, delay_minutes: own.delay_minutes, command };
       return { when: "time", after: clock(Math.min(blocks[blocks.length - 1][1], DAY_MINUTES - 1)), delay_minutes: 0, command };
     }
@@ -258,16 +281,30 @@ export function legacyShutdown(plan: DayPlan, day: string, deviceId?: string): S
  * later; the shutdown after the limit and the one after the last block both become "plan_end". A plan
  * already in the new shape comes back as it is.
  */
+/** Stored dates with `kind` written into each date that has no meaning of its own. */
+function withKind(dates: unknown[], kind: unknown): unknown[] {
+  return dates.map((entry) =>
+    entry && typeof entry === "object" && !Array.isArray(entry) && !("blocks_are" in entry) ? { ...entry, blocks_are: kind } : entry,
+  );
+}
+
+/** A stored plan the one-time step still has to write again: before dates, before time off, or before each date kept its meaning. */
+export function needsMigration(stored: Record<string, unknown>): boolean {
+  if ("mode" in stored || !("blocks_are" in stored) || !Array.isArray(stored.dates)) return true;
+  return stored.dates.some((entry) => entry && typeof entry === "object" && !("blocks_are" in entry));
+}
+
 export function migrateDayPlan(stored: unknown, today: string): DayPlan | "invalid" {
   if (stored === null || typeof stored !== "object" || Array.isArray(stored)) return "invalid";
   const record = stored as Record<string, unknown>;
   if (!("mode" in record) && Array.isArray(record.dates)) {
-    // Saved before time off: the work blocks become the gaps between them, and the plan says so.
+    // Saved before time off: the work blocks become the gaps between them, as time off.
     if (record.blocks_are === undefined) {
-      const asSaved = readDayPlan({ ...record, blocks_are: "work" });
-      return asSaved === "invalid" ? asSaved : { ...asSaved, blocks_are: "off", dates: flipDates(asSaved.dates) };
+      const asSaved = readDayPlan({ ...record, blocks_are: "work", dates: withKind(record.dates, "work") });
+      return asSaved === "invalid" ? asSaved : { ...asSaved, blocks_are: "off", dates: flipDates(asSaved.dates, "off") };
     }
-    return readDayPlan(record);
+    // Saved before each date kept its meaning: its dates meant what the plan said.
+    return readDayPlan({ ...record, dates: withKind(record.dates, record.blocks_are) });
   }
   const shutdownOf = (entry: Record<string, unknown>) => ({
     ...entry,
@@ -276,7 +313,7 @@ export function migrateDayPlan(stored: unknown, today: string): DayPlan | "inval
   const dates: DatedBlocks[] = [];
   const own = record.today as Record<string, unknown> | null | undefined;
   if (own && typeof own === "object" && typeof own.day === "string" && own.day >= today && Array.isArray(own.blocks) && own.blocks.length > 0) {
-    dates.push(...flipDates([{ day: own.day, blocks: own.blocks as Block[] }]));
+    dates.push(...flipDates([{ day: own.day, blocks: own.blocks as Block[] }], "off"));
   }
   const each: Record<string, unknown> = {};
   if (record.each && typeof record.each === "object" && !Array.isArray(record.each)) {

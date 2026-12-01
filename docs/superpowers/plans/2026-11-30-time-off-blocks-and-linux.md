@@ -118,6 +118,33 @@ D-Bus is spoken through the `gdbus` command (no new libraries).
   `~/.config/systemd/user/workholic.service`. Swift is installed with swiftly into the home folder (no sudo).
 - The extension is only loaded by GNOME after the owner logs out and back in (Wayland cannot restart the shell).
 
+## Part C: each date keeps what its blocks mean (added 2026-12-01)
+- **Who asked:** "ideally the block should itself store - what the prev block are - time off or time on in case we
+  swithc the setting we dont want to loose the data"; the owner chose "Per date" (each date stores it; the switch
+  decides what new dates get; one date never mixes both).
+- **Changes, server (`worker/src/plan.ts`):** a date is `{day, blocks_are, blocks}`. `readDates` requires
+  `blocks_are` "off" or "work" on every date. The plan's own `blocks_are` stays: it is the switch, the kind a new
+  date gets. Rules read the date's own kind: `legacyShutdown` ("plan_end" on a work date is its last block's end,
+  otherwise the limit), `planForOldMacs` (time-off dates are flipped to their gaps, work dates sent as they are;
+  both fields dropped).
+- **Old rows:** the one stored plan per account. Its dates have no kind; they mean the plan's `blocks_are`, which is
+  "off" for every account (the earlier conversion set it). `migrateDayPlan` writes the plan's value into each date
+  that lacks one, and `migrateStoredPlan` runs it again when any stored date lacks `blocks_are`. Nothing is
+  re-interpreted: each date keeps exactly the meaning it had. `plan_json_before` is left alone, so it keeps the plan
+  from before time off; the fill is lossless, so nothing else needs keeping. `updated_at_ms` moves on so every
+  computer fetches it.
+- **Web (`plan.js`, `day-editor.js`):** a date's rules (covering now, the shutdown minute, today's total) use the
+  date's kind. A new date takes the switch's value; editing a date keeps its kind; saving sends each date's kind.
+  The day editor's summary line ("2h time off" / "2h planned") follows the date's kind, and says it when it
+  differs from the switch. Flipping the switch changes no saved date.
+- **Swift (`AccountPlan.swift`, `AppModel.swift`):** `DatedBlocks.blocksAre`, required like on the server;
+  `blocksAreOn(plan, day:)`. The rules take the day's kind: `limitApplies(kind, blocks)`, `plannerCovers(plan,
+  kind:, blocks:…)`, `unlockPass(kind, blocks…)`, `planShutdownRule(plan, kind:, blocks:…)`. The model's cover
+  text, menu line and badge follow today's date.
+- **Old Macs:** unchanged: they get the work-block view per date.
+- **What reaches the screen:** nothing new on its own; after flipping the switch, already saved dates keep their
+  label in the day editor.
+
 ## What reaches the owner's screen
 - Web, Settings → Your day: the switch "Blocks are time off" and re-worded labels (A4), "computers" (A5).
 - Linux: a Workholic item in the top bar with the same lines as the Mac menu; the covers and break screen
@@ -219,6 +246,18 @@ The failing Swift tests are on `main` in `macos/Tests/WorkholicTests/AccountPlan
 - Set aside: performance (later); UI look entries (no new screen beyond one switch; the covers copy the Mac's).
 - **Each thing has one home:** the plan rules already live three times (server TypeScript, web JavaScript, Swift);
   merging them is too big for this change and is said in the report.
+
+### Part C against the learnings
+- **New rules apply to new writes:** the owner asked for the stored meaning to be kept, which is a correction of
+  the rule. The old dates get the meaning they already had written into them; nothing is asked of him.
+- **A change to a stored table checks every reader and writer:** writers: `readDayPlan` (save), `migrateDayPlan`.
+  Readers: `legacyShutdown`, `planForOldMacs`, `withoutPastDates` (copies dates whole), `blocksOn`; `plan.js`
+  (`workBlocksOn`, `coversNow`, `shutdownMinute`, `normalize`, the draft), `day-editor.js`, `day.js`;
+  `AccountPlan.swift`, `AppModel.swift`, `PlanStore.swift` (stores the plan as sent); tests `plan.test.ts`,
+  `api.integration.mjs`, `AccountPlanTests.swift`.
+- **Keep the old values before a bulk rewrite:** `plan_json_before` keeps the plan from before time off; this
+  fill only copies a value already in the row.
+- **Every word is his word or plain English:** the editor uses the words already there ("time off", "planned").
 
 ## Added by me
 - The Linux dashboard, Breaks and Settings open in the default browser instead of an app window.

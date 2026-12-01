@@ -4,7 +4,7 @@ import * as planModule from "../src/plan.ts";
 import { DEFAULT_PLAN, MAX_BLOCKS, MAX_DATES, MAX_DEVICES_PER_REQUEST, blocksOn, legacyShutdown, readDayPlan, readDeviceIds, shutdownFor, withoutPastDates } from "../src/plan.ts";
 
 const planner = {
-  dates: [{ day: "2026-10-27", blocks: [[540, 720], [780, 1080]] }, { day: "2026-10-31", blocks: [[600, 660]] }],
+  dates: [{ day: "2026-10-27", blocks_are: "work", blocks: [[540, 720], [780, 1080]] }, { day: "2026-10-31", blocks_are: "work", blocks: [[600, 660]] }],
   outside: "pause",
   shutdown: "plan_end",
   command: null,
@@ -45,7 +45,7 @@ test("only what the shutdown uses is kept", () => {
 
 test("at most MAX_DATES dates", () => {
   const day = (index: number) => new Date(Date.UTC(2026, 11, 1) + index * 86_400_000).toISOString().slice(0, 10);
-  const dates = (count: number) => Array.from({ length: count }, (_, index) => ({ day: day(index), blocks: [[540, 600]] }));
+  const dates = (count: number) => Array.from({ length: count }, (_, index) => ({ day: day(index), blocks_are: "work", blocks: [[540, 600]] }));
   assert.notEqual(readDayPlan({ dates: dates(MAX_DATES) }), "invalid");
   assert.equal(readDayPlan({ dates: dates(MAX_DATES + 1) }), "invalid");
 });
@@ -53,8 +53,8 @@ test("at most MAX_DATES dates", () => {
 test("at most twelve blocks on a date, so eight blocks of work still fit as time off", () => {
   assert.equal(MAX_BLOCKS, 12);
   const blocks = (count: number) => Array.from({ length: count }, (_, index) => [index * 100, index * 100 + 50]);
-  assert.notEqual(readDayPlan({ dates: [{ day: "2026-10-27", blocks: blocks(12) }] }), "invalid");
-  assert.equal(readDayPlan({ dates: [{ day: "2026-10-27", blocks: blocks(13) }] }), "invalid");
+  assert.notEqual(readDayPlan({ dates: [{ day: "2026-10-27", blocks_are: "work", blocks: blocks(12) }] }), "invalid");
+  assert.equal(readDayPlan({ dates: [{ day: "2026-10-27", blocks_are: "work", blocks: blocks(13) }] }), "invalid");
 });
 
 test("what the blocks mean: time off by default, work when saved so, nothing else", () => {
@@ -81,7 +81,7 @@ test("the gaps between blocks over the whole day", () => {
 });
 
 test("dates before yesterday are dropped on a save", () => {
-  const plan = readDayPlan({ dates: [{ day: "2026-11-22", blocks: [[540, 600]] }, { day: "2026-11-23", blocks: [[540, 600]] }, { day: "2026-12-01", blocks: [[540, 600]] }] });
+  const plan = readDayPlan({ dates: [{ day: "2026-11-22", blocks_are: "work", blocks: [[540, 600]] }, { day: "2026-11-23", blocks_are: "work", blocks: [[540, 600]] }, { day: "2026-12-01", blocks_are: "work", blocks: [[540, 600]] }] });
   if (plan === "invalid") return assert.fail();
   assert.deepEqual(withoutPastDates(plan, "2026-11-24").dates.map((entry) => entry.day), ["2026-11-23", "2026-12-01"]);
   assert.deepEqual(withoutPastDates(plan, "2026-12-01").dates.map((entry) => entry.day), ["2026-12-01"], "across a month");
@@ -100,9 +100,9 @@ test("blocks are in order, apart, and inside the day", () => {
     "09:00-12:00",
     Array.from({ length: MAX_BLOCKS + 1 }, (_, index) => [index * 60, index * 60 + 30]),
   ]) {
-    assert.equal(readDayPlan({ dates: [{ day: "2026-10-27", blocks }] }), "invalid", JSON.stringify(blocks));
+    assert.equal(readDayPlan({ dates: [{ day: "2026-10-27", blocks_are: "work", blocks }] }), "invalid", JSON.stringify(blocks));
   }
-  assert.notEqual(readDayPlan({ dates: [{ day: "2026-10-27", blocks: [[0, 720], [720, 1440]] }] }), "invalid", "touching blocks and a whole day are fine");
+  assert.notEqual(readDayPlan({ dates: [{ day: "2026-10-27", blocks_are: "work", blocks: [[0, 720], [720, 1440]] }] }), "invalid", "touching blocks and a whole day are fine");
 });
 
 test("the command is a bare script name, never a path or shell", () => {
@@ -215,7 +215,7 @@ test("entries per Mac follow the plan's own rules", () => {
 // Blocks on chosen dates; every other day follows the daily limit. The new functions are reached
 // through the module object so the tests above still load before the build exists.
 const dated = {
-  dates: [{ day: "2026-12-01", blocks: [[540, 720], [780, 1080]] }],
+  dates: [{ day: "2026-12-01", blocks_are: "work", blocks: [[540, 720], [780, 1080]] }],
   outside: "pause",
   shutdown: "plan_end",
   delay_minutes: 30,
@@ -237,12 +237,12 @@ test("a plan with only dates, no mode, is valid", () => {
 
 test("a plan with no dates is valid, and the old mode shape is no longer read", () => {
   assert.notEqual(readDayPlan({ dates: [] }), "invalid");
-  assert.equal(readDayPlan({ dates: [{ day: PLAN_DAY, blocks: [] }] }), "invalid", "a date without blocks is not entered");
-  assert.equal(readDayPlan({ dates: [{ day: "12/01/2026", blocks: [[540, 600]] }] }), "invalid");
-  assert.equal(readDayPlan({ dates: [{ day: PLAN_DAY, blocks: [[600, 540]] }] }), "invalid");
-  assert.equal(readDayPlan({ dates: [{ day: PLAN_DAY, blocks: [[540, 700], [600, 800]] }] }), "invalid", "blocks do not overlap");
-  assert.equal(readDayPlan({ dates: [{ day: PLAN_DAY, blocks: [[540, 600]] }, { day: PLAN_DAY, blocks: [[700, 800]] }] }), "invalid", "no repeated date");
-  assert.equal(readDayPlan({ dates: [{ day: "2026-12-02", blocks: [[540, 600]] }, { day: PLAN_DAY, blocks: [[540, 600]] }] }), "invalid", "dates are in order");
+  assert.equal(readDayPlan({ dates: [{ day: PLAN_DAY, blocks_are: "work", blocks: [] }] }), "invalid", "a date without blocks is not entered");
+  assert.equal(readDayPlan({ dates: [{ day: "12/01/2026", blocks_are: "work", blocks: [[540, 600]] }] }), "invalid");
+  assert.equal(readDayPlan({ dates: [{ day: PLAN_DAY, blocks_are: "work", blocks: [[600, 540]] }] }), "invalid");
+  assert.equal(readDayPlan({ dates: [{ day: PLAN_DAY, blocks_are: "work", blocks: [[540, 700], [600, 800]] }] }), "invalid", "blocks do not overlap");
+  assert.equal(readDayPlan({ dates: [{ day: PLAN_DAY, blocks_are: "work", blocks: [[540, 600]] }, { day: PLAN_DAY, blocks_are: "work", blocks: [[700, 800]] }] }), "invalid", "no repeated date");
+  assert.equal(readDayPlan({ dates: [{ day: "2026-12-02", blocks_are: "work", blocks: [[540, 600]] }, { day: PLAN_DAY, blocks_are: "work", blocks: [[540, 600]] }] }), "invalid", "dates are in order");
 });
 
 test("plan_end is a choice in the plan and in each Mac's entry", () => {
@@ -273,7 +273,7 @@ test("plan_end follows the day: the last block's end on a block date, the limit 
 });
 
 test("plan_end on a block date ending at midnight shuts down at 23:59", () => {
-  const plan = readDayPlan({ ...dated, dates: [{ day: PLAN_DAY, blocks: [[1200, 1440]] }] });
+  const plan = readDayPlan({ ...dated, dates: [{ day: PLAN_DAY, blocks_are: "work", blocks: [[1200, 1440]] }] });
   const legacy = planModule.legacyShutdown as unknown as (plan: unknown, day: string) => { after: string };
   assert.equal(legacy(plan, PLAN_DAY).after, "23:59");
 });
@@ -347,11 +347,11 @@ test("yesterday's today is dropped; a today for today or later becomes a date en
   assert.equal("today" in past, false);
 
   const now = migrate({ ...oldPlanner, today: { day: "2026-11-24", blocks: [[600, 900]] } });
-  assert.deepEqual(now.dates, [{ day: "2026-11-24", blocks: [[0, 600], [900, 1440]] }], "the old work block, as the time off around it");
+  assert.deepEqual(now.dates, [{ day: "2026-11-24", blocks_are: "off", blocks: [[0, 600], [900, 1440]] }], "the old work block, as the time off around it");
   assert.equal(now.blocks_are, "off");
 
   const later = migrate({ ...oldPlanner, today: { day: "2026-11-25", blocks: [[600, 900]] } });
-  assert.deepEqual(later.dates, [{ day: "2026-11-25", blocks: [[0, 600], [900, 1440]] }]);
+  assert.deepEqual(later.dates, [{ day: "2026-11-25", blocks_are: "off", blocks: [[0, 600], [900, 1440]] }]);
 
   const empty = migrate({ ...oldPlanner, today: { day: "2026-11-24", blocks: [] } });
   assert.deepEqual(empty.dates, [], "a date without blocks is not entered");
@@ -377,18 +377,55 @@ test("a plan with dates and no blocks_are has its work blocks turned into time o
   });
   assert.equal(out.blocks_are, "off");
   assert.deepEqual(out.dates, [
-    { day: "2026-12-01", blocks: [[0, 540], [720, 780], [1080, 1440]] },
-    { day: "2026-12-03", blocks: [[600, 1440]] },
+    { day: "2026-12-01", blocks_are: "off", blocks: [[0, 540], [720, 780], [1080, 1440]] },
+    { day: "2026-12-03", blocks_are: "off", blocks: [[600, 1440]] },
   ], "a day worked all day has no time off and is dropped");
   assert.equal(out.shutdown, "plan_end");
   assert.notEqual(readDayPlan(out), "invalid");
+});
+
+test("a plan saved before each date kept its meaning gets the plan's meaning written into each date", () => {
+  for (const kind of ["off", "work"]) {
+    const out = migrate({ ...dated, blocks_are: kind, dates: [{ day: "2026-12-01", blocks: [[540, 720]] }, { day: "2026-12-02", blocks: [[0, 60]] }] });
+    assert.deepEqual(out.dates, [
+      { day: "2026-12-01", blocks_are: kind, blocks: [[540, 720]] },
+      { day: "2026-12-02", blocks_are: kind, blocks: [[0, 60]] },
+    ], "the blocks are kept as they are");
+    assert.equal(out.blocks_are, kind);
+  }
+  const needs = (planModule as unknown as { needsMigration: (stored: unknown) => boolean }).needsMigration;
+  assert.equal(needs({ ...dated, dates: [{ day: "2026-12-01", blocks: [[540, 720]] }] }), true);
+  assert.equal(needs(dated), false);
+  assert.equal(needs({ dates: [] }), true, "no blocks_are at all");
+  assert.equal(needs({ blocks_are: "off", dates: [] }), false);
+});
+
+test("a date must say what its blocks mean", () => {
+  assert.equal(readDayPlan({ dates: [{ day: "2026-12-01", blocks: [[540, 720]] }] }), "invalid");
+  assert.equal(readDayPlan({ dates: [{ day: "2026-12-01", blocks_are: "both", blocks: [[540, 720]] }] }), "invalid");
+});
+
+test("flipping the switch changes no saved date: each date keeps its own meaning", () => {
+  const mixed = readDayPlan({
+    ...dated, blocks_are: "off",
+    dates: [{ day: PLAN_DAY, blocks_are: "work", blocks: [[540, 1080]] }, { day: FREE_DAY, blocks_are: "off", blocks: [[0, 420]] }],
+  });
+  if (mixed === "invalid") return assert.fail();
+  assert.deepEqual(mixed.dates.map((date) => date.blocks_are), ["work", "off"]);
+  assert.deepEqual(legacyShutdown(mixed, PLAN_DAY), { when: "time", after: "18:00", delay_minutes: 0, command: null }, "a work date ends with its last block");
+  assert.deepEqual(legacyShutdown(mixed, FREE_DAY), { when: "limit", after: null, delay_minutes: 30, command: null }, "a time-off date follows the limit");
+  const forOld = (planModule as unknown as { planForOldMacs: (plan: unknown) => { dates: unknown } }).planForOldMacs;
+  assert.deepEqual(forOld(mixed).dates, [
+    { day: PLAN_DAY, blocks: [[540, 1080]] },
+    { day: FREE_DAY, blocks: [[420, 1440]] },
+  ], "old Macs get the work date as it is and the time-off date as the work around it");
 });
 
 test("older Macs get a time-off plan as work blocks, without blocks_are", () => {
   const forOld = (planModule as unknown as { planForOldMacs: (plan: unknown) => Record<string, unknown> }).planForOldMacs;
   const off = readDayPlan({
     ...dated, blocks_are: "off", shutdown: "time", at: 1290,
-    dates: [{ day: "2026-12-01", blocks: [[0, 540], [1080, 1440]] }, { day: "2026-12-02", blocks: [[0, 1440]] }, { day: "2026-12-03", blocks: [[600, 660]] }],
+    dates: [{ day: "2026-12-01", blocks_are: "off", blocks: [[0, 540], [1080, 1440]] }, { day: "2026-12-02", blocks_are: "off", blocks: [[0, 1440]] }, { day: "2026-12-03", blocks_are: "off", blocks: [[600, 660]] }],
   });
   if (off === "invalid") return assert.fail();
   const sent = forOld(off);
@@ -401,16 +438,18 @@ test("older Macs get a time-off plan as work blocks, without blocks_are", () => 
   const work = readDayPlan(dated);
   if (work === "invalid") return assert.fail();
   const { blocks_are: _d, ...restOfWork } = work;
-  assert.deepEqual(forOld(work), restOfWork, "a plan of work blocks is sent as it is, less blocks_are");
+  const workDates = work.dates.map(({ day, blocks }) => ({ day, blocks }));
+  assert.deepEqual(forOld(work), { ...restOfWork, dates: workDates }, "a plan of work blocks is sent as it is, less blocks_are");
 });
 
 test("in time off every day follows the limit, even a date with blocks", () => {
   const legacy = planModule.legacyShutdown as unknown as (plan: unknown, day: string, deviceId?: string) => unknown;
-  const off = readDayPlan({ ...dated, blocks_are: "off" });
+  const offDates = dated.dates.map((date) => ({ ...date, blocks_are: "off" }));
+  const off = readDayPlan({ ...dated, blocks_are: "off", dates: offDates });
   assert.deepEqual(legacy(off, PLAN_DAY), { when: "limit", after: null, delay_minutes: 30, command: null });
   assert.deepEqual(legacy(off, FREE_DAY), { when: "limit", after: null, delay_minutes: 30, command: null });
-  const own = readDayPlan({ ...dated, blocks_are: "off", scope: "each", each: { [macA]: { shutdown: "plan_end", delay_minutes: 10, command: "cal" } } });
+  const own = readDayPlan({ ...dated, blocks_are: "off", dates: offDates, scope: "each", each: { [macA]: { shutdown: "plan_end", delay_minutes: 10, command: "cal" } } });
   assert.deepEqual(legacy(own, PLAN_DAY, macA), { when: "limit", after: null, delay_minutes: 10, command: "cal" });
-  const timed = readDayPlan({ ...dated, blocks_are: "off", shutdown: "time", at: 1290 });
+  const timed = readDayPlan({ ...dated, blocks_are: "off", dates: offDates, shutdown: "time", at: 1290 });
   assert.deepEqual(legacy(timed, PLAN_DAY), { when: "time", after: "21:30", delay_minutes: 0, command: null }, "a set time is still a set time");
 });
