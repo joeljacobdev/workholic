@@ -1,12 +1,16 @@
 import Foundation
 
-/// The account's plan for the day, the same on every Mac. Time blocks on chosen dates, with the
-/// screen covered outside them; every other day follows the daily limit. On a block date only the
-/// blocks count. Times are minutes past local midnight on this Mac's clock; a block is `[start, end]`.
+/// The account's plan for the day, the same on every computer. Time blocks on chosen dates. `blocksAre`
+/// says what they mean: time off (the default), when every day follows the daily limit and the screen
+/// is covered inside a block; or time to work, when the screen is covered outside the blocks and on a
+/// block date only the blocks count. Times are minutes past local midnight on this computer's clock;
+/// a block is `[start, end]`.
 ///
-/// The shutdown is one for every Mac (`scope` `.all`), or each Mac's own entry under `each`
+/// The shutdown is one for every computer (`scope` `.all`), or each one's own entry under `each`
 /// (`.each`), with the same four fields either way. A plan from before `scope` reads as `.all`.
 public struct AccountPlan: Sendable, Equatable, Codable {
+    /// A plan saved before this reads as `.off`.
+    public enum BlocksAre: String, Sendable, Codable { case off, work }
     public enum Outside: String, Sendable, Codable { case pause, none }
     public enum Shutdown: String, Sendable, Codable {
         case off, time
@@ -54,8 +58,10 @@ public struct AccountPlan: Sendable, Equatable, Codable {
         }
     }
 
+    public var blocksAre: BlocksAre
     /// Soonest first, no date twice.
     public var dates: [DatedBlocks]
+    /// During time off (or outside the blocks of work): cover the screen, or leave it alone.
     public var outside: Outside
     public var shutdown: Shutdown
     public var at: Int?
@@ -65,10 +71,11 @@ public struct AccountPlan: Sendable, Equatable, Codable {
     public var each: [String: MacShutdown]
 
     public init(
-        dates: [DatedBlocks] = [],
+        blocksAre: BlocksAre = .off, dates: [DatedBlocks] = [],
         outside: Outside = .pause, shutdown: Shutdown = .off, at: Int? = nil, delayMinutes: Int = 0, command: String? = nil,
         scope: Scope = .all, each: [String: MacShutdown] = [:]
     ) {
+        self.blocksAre = blocksAre
         self.dates = dates
         self.outside = outside
         self.shutdown = shutdown
@@ -81,6 +88,7 @@ public struct AccountPlan: Sendable, Equatable, Codable {
 
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        blocksAre = try values.decodeIfPresent(BlocksAre.self, forKey: .blocksAre) ?? .off
         dates = try values.decode([DatedBlocks].self, forKey: .dates)
         outside = try values.decodeIfPresent(Outside.self, forKey: .outside) ?? .pause
         shutdown = try values.decodeIfPresent(Shutdown.self, forKey: .shutdown) ?? .off
@@ -100,14 +108,17 @@ public struct AccountPlan: Sendable, Equatable, Codable {
 
     private enum CodingKeys: String, CodingKey {
         case dates, outside, shutdown, at, command, scope, each
+        case blocksAre = "blocks_are"
         case delayMinutes = "delay_minutes"
     }
 }
 
 private let dayMinutes = 24 * 60
+/// The server's limit: twelve, so eight blocks of work still fit as the time off around them.
+private let maxBlocks = 12
 
 private func validBlocks(_ blocks: [[Int]]) -> Bool {
-    guard blocks.count <= 8 else { return false }
+    guard blocks.count <= maxBlocks else { return false }
     var previousEnd = 0
     for block in blocks {
         guard block.count == 2, block[0] >= previousEnd, block[0] < block[1], block[1] <= dayMinutes else { return false }
@@ -148,9 +159,10 @@ public func blocksOn(_ plan: AccountPlan, day: String) -> [[Int]] {
     plan.dates.first { $0.day == day }?.blocks ?? []
 }
 
-/// The daily limit, its wind-down reminder and its shutdown hold only on a day without blocks.
-public func limitApplies(_ blocks: [[Int]]) -> Bool {
-    blocks.isEmpty
+/// The daily limit, its wind-down reminder and its shutdown hold every day in time off, and in blocks
+/// of work only on a day without blocks.
+public func limitApplies(_ plan: AccountPlan, _ blocks: [[Int]]) -> Bool {
+    plan.blocksAre == .off || blocks.isEmpty
 }
 
 public func minuteText(_ minute: Int) -> String {
@@ -158,8 +170,8 @@ public func minuteText(_ minute: Int) -> String {
 }
 
 /// The plan's shutdown for `deviceId` on a day with these blocks, as the rule the shutdown watch keeps.
-/// "plan_end" is the last block's end on a block date (ending at midnight shuts down at 23:59), and
-/// past the limit with its wait on a day without blocks. Nil when nothing is due that day.
+/// "plan_end" is past the limit with its wait, except with blocks of work on a block date: then the last
+/// block's end (ending at midnight shuts down at 23:59). Nil when nothing is due that day.
 public func planShutdownRule(_ plan: AccountPlan, blocks: [[Int]], deviceId: String? = nil) -> ShutdownRule? {
     let own = plan.shutdownFor(deviceId: deviceId)
     switch own.shutdown {
@@ -169,7 +181,9 @@ public func planShutdownRule(_ plan: AccountPlan, blocks: [[Int]], deviceId: Str
         guard let at = own.at else { return nil }
         return ShutdownRule(when: .time, after: minuteText(at), command: own.command)
     case .planEnd:
-        guard let last = blocks.last else { return ShutdownRule(when: .limit, delayMinutes: own.delayMinutes, command: own.command) }
+        guard plan.blocksAre == .work, let last = blocks.last else {
+            return ShutdownRule(when: .limit, delayMinutes: own.delayMinutes, command: own.command)
+        }
         return ShutdownRule(when: .time, after: minuteText(min(last[1], dayMinutes - 1)), command: own.command)
     }
 }
@@ -183,7 +197,12 @@ public func nextBlockStart(_ blocks: [[Int]], minute: Int) -> Int? {
     blocks.first { $0[0] > minute }?[0]
 }
 
-/// Leave to use the Mac outside the blocks, on one day, until a minute of it.
+/// The block `minute` is in, if any.
+public func blockAt(_ blocks: [[Int]], minute: Int) -> [Int]? {
+    blocks.first { $0[0] <= minute && minute < $0[1] }
+}
+
+/// Leave to use the computer while the plan covers it, on one day, until a minute of it.
 public struct PlannerPass: Sendable, Equatable, Codable {
     public var day: String
     public var untilMinute: Int
@@ -199,15 +218,21 @@ public func morePass(day: String, minute: Int, minutes: Int = 15) -> PlannerPass
     PlannerPass(day: day, untilMinute: min(minute + minutes, dayMinutes))
 }
 
-/// Unlocked with the password: until the next block starts, or the end of the day.
-public func unlockPass(_ blocks: [[Int]], day: String, minute: Int) -> PlannerPass {
-    PlannerPass(day: day, untilMinute: nextBlockStart(blocks, minute: minute) ?? dayMinutes)
+/// Unlocked with the password: in time off, until the block ends; with blocks of work, until the next
+/// block starts, or the end of the day.
+public func unlockPass(_ plan: AccountPlan, _ blocks: [[Int]], day: String, minute: Int) -> PlannerPass {
+    guard plan.blocksAre == .work else {
+        return PlannerPass(day: day, untilMinute: blockAt(blocks, minute: minute)?[1] ?? minute)
+    }
+    return PlannerPass(day: day, untilMinute: nextBlockStart(blocks, minute: minute) ?? dayMinutes)
 }
 
-/// The screen is covered: a block date, set to pause outside the blocks, outside every block,
-/// and no pass for this day still running. A day without blocks follows the limit and is never covered.
+/// The screen is covered when set to pause, no pass for this day is still running, and: in time off,
+/// inside a block; with blocks of work, on a block date outside every block. A day without blocks
+/// is never covered.
 public func plannerCovers(_ plan: AccountPlan, blocks: [[Int]], day: String, minute: Int, pass: PlannerPass? = nil) -> Bool {
-    guard !limitApplies(blocks), plan.outside == .pause, !inBlock(blocks, minute: minute) else { return false }
+    guard plan.outside == .pause, !blocks.isEmpty else { return false }
+    guard inBlock(blocks, minute: minute) == (plan.blocksAre == .off) else { return false }
     if let pass, pass.day == day, minute < pass.untilMinute { return false }
     return true
 }

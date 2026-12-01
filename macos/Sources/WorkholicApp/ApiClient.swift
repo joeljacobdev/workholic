@@ -221,6 +221,8 @@ struct ApiClient {
     /// `planAt` is the plan version this Mac has; the plan comes back only when it changed.
     func commands(deviceToken: String, deviceId: String, planAt: Int64?) async throws -> CommandsResponse {
         var url = baseURL.appending(path: "/v1/devices/\(deviceId)/commands")
+        // This build reads time-off blocks; without this the server sends them as blocks of work.
+        url.append(queryItems: [URLQueryItem(name: "plan_kinds", value: "off")])
         if let planAt { url.append(queryItems: [URLQueryItem(name: "plan_at", value: String(planAt))]) }
         var request = URLRequest(url: url)
         request.setValue("Bearer \(deviceToken)", forHTTPHeaderField: "Authorization")

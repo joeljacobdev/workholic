@@ -1,17 +1,8 @@
 import AppKit
 import CoreGraphics
 import Darwin
+import WorkholicApp
 import WorkholicCore
-
-struct MachineSample {
-    var wallMs: Int64
-    var uptimeMs: Int64
-    var idleMs: Int64
-    var onConsole: Bool
-    var displayAwake: Bool
-    var bundleId: String?
-    var displayName: String
-}
 
 func uptimeMilliseconds() -> Int64 {
     var time = timespec()

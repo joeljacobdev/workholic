@@ -39,7 +39,7 @@ enum TokenStore {
         try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         // Create the file as 0600 first and write in place, so the tokens are never readable by others.
         if !manager.fileExists(atPath: url.path) {
-            manager.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            _ = manager.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
         }
         try? manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         try? data.write(to: url)

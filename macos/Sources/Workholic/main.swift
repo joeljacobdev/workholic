@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import WorkholicApp
 import WorkholicCore
 
 @MainActor
@@ -10,7 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         do {
-            model = AppModel(store: try LocalStore())
+            model = AppModel(store: try LocalStore(), platform: macPlatform())
         } catch {
             NSLog("Workholic could not open its database: \(error)")
             NSApp.terminate(nil)

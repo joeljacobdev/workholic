@@ -173,17 +173,17 @@ package final class AppModel {
     package var statusBadge: String? {
         if isPaused { return "Paused" }
         if covering { return "Break" }
-        if planCovering { return "Off plan" }
+        if planCovering { return accountPlan.blocksAre == .off ? "Time off" : "Off plan" }
         return nil
     }
 
-    /// Today's looking, across every device: the account's last merge, or this Mac if it is ahead.
-    /// It counts against the daily limit, or on a block date, the time today's blocks add up to.
-    func todayUsage(now: Date = Date()) -> (usedMs: Int64, ceilingMs: Int64?) {
+    /// Today's looking, across every device: the account's last merge, or this computer if it is ahead.
+    /// It counts against the daily limit, or with blocks of work on a block date, the time they add up to.
+    package func todayUsage(now: Date = Date()) -> (usedMs: Int64, ceilingMs: Int64?) {
         let range = dayRange(now)
         let local = store.attendedMs(dayStart: range.start, dayEnd: range.end)
         let blocks = todayBlocks(now)
-        let ceiling = limitApplies(blocks) ? ceilingMs : Int64(plannedMinutes(blocks)) * 60_000
+        let ceiling = limitApplies(accountPlan, blocks) ? ceilingMs : Int64(plannedMinutes(blocks)) * 60_000
         return (max(syncedCreditedMs ?? 0, local), ceiling)
     }
 
@@ -296,7 +296,7 @@ package final class AppModel {
     package func menuLines() -> [String] {
         var lines: [String] = []
         let usage = todayUsage()
-        if !limitApplies(todayBlocks(Date())) {
+        if !limitApplies(accountPlan, todayBlocks(Date())) {
             lines.append("Today: \(formatDuration(usage.usedMs)) of \(formatDuration(usage.ceilingMs ?? 0)) planned")
             lines.append(planLine(now: Date()))
         } else if let ceiling = usage.ceilingMs {
@@ -306,6 +306,7 @@ package final class AppModel {
         } else {
             lines.append("Today: \(formatDuration(usage.usedMs))")
         }
+        if let line = timeOffLine(now: Date()) { lines.append(line) }
         if let line = breakLine() { lines.append(line) }
         if let shutdownNote { lines.append(shutdownNote) }
         if !signedIn {
@@ -356,8 +357,33 @@ package final class AppModel {
         return blocks.isEmpty ? "No blocks planned today." : "Today's blocks are done."
     }
 
-    /// The cover outside the blocks. Its plain button unlocks with the password until the next block.
+    /// In time off, today's time off: now, or the next one. Nil when none is left today.
+    private func timeOffLine(now: Date) -> String? {
+        guard accountPlan.blocksAre == .off else { return nil }
+        let blocks = todayBlocks(now)
+        let minute = minuteOfDay(now)
+        if let block = blockAt(blocks, minute: minute) {
+            if let pass = plannerPass, pass.day == civilDay(now), minute < pass.untilMinute {
+                return "Time off until \(minuteText(block[1])), unlocked until \(minuteText(min(pass.untilMinute, 1439)))."
+            }
+            return "Time off until \(minuteText(block[1]))."
+        }
+        return nextBlockStart(blocks, minute: minute).map { "Time off at \(minuteText($0))." }
+    }
+
+    /// The plan's cover. In time off its plain button unlocks with the password until the block ends;
+    /// with blocks of work, until the next block.
     private func planFace(now: Date) -> CoverFace {
+        if accountPlan.blocksAre == .off {
+            let end = blockAt(todayBlocks(now), minute: minuteOfDay(now)).map { min($0[1], 1439) } ?? 1439
+            return CoverFace(
+                title: "Time off",
+                note: "Time off until \(minuteText(end)). This time is not counted.",
+                elapsed: "Covered for",
+                peek: "15 more minutes",
+                unpause: "Unlock until \(minuteText(end))"
+            )
+        }
         let next = nextBlockStart(todayBlocks(now), minute: minuteOfDay(now))
         return CoverFace(
             title: "Outside your plan",
@@ -372,8 +398,9 @@ package final class AppModel {
     /// The plan's cover is on the screen.
     private var planCovering: Bool { planCoverSince != nil }
 
-    /// Raised outside the blocks, lowered inside one or with a pass. A break, a call, or a pause of
-    /// one's own comes first; the cover waits for them. It does not keep the Mac awake or lock the keyboard.
+    /// Raised inside a block of time off (or outside the blocks of work), lowered after it or with a pass.
+    /// A break, a call, or a pause of one's own comes first; the cover waits for them. It does not keep
+    /// the computer awake or lock the keyboard.
     private func checkPlanCover(now: Date) {
         let covers = plannerCovers(
             accountPlan, blocks: todayBlocks(now), day: civilDay(now), minute: minuteOfDay(now), pass: plannerPass
@@ -410,13 +437,13 @@ package final class AppModel {
         grantPass(morePass(day: civilDay(now), minute: minuteOfDay(now)))
     }
 
-    func editBreaks() {
+    package func editBreaks() {
         editor.show(plan: plan)
     }
 
-    var breaksEnabled: Bool { plan.enabled }
+    package var breaksEnabled: Bool { plan.enabled }
 
-    func skipActiveBreak() {
+    package func skipActiveBreak() {
         guard reminder.activeBreak != nil else { return }
         reminder = skipBreak(state: reminder)
         endBreak()
@@ -424,7 +451,7 @@ package final class AppModel {
     }
 
     /// "5 more minutes" on an automatic pause. It comes back with the time it had left.
-    func snoozeActiveBreak() {
+    package func snoozeActiveBreak() {
         let (next, held) = snoozeBreak(state: reminder)
         guard held != nil else { return }
         reminder = next
@@ -432,10 +459,10 @@ package final class AppModel {
         onChange?()
     }
 
-    var canTakeBreak: Bool { reminder.activeBreak == nil && !pauseCovering && !planCovering }
+    package var canTakeBreak: Bool { reminder.activeBreak == nil && !pauseCovering && !planCovering }
 
     /// A pause started from the menu bar. It covers the screen like any other and cannot be put off.
-    func takeBreak(minutes: Int) {
+    package func takeBreak(minutes: Int) {
         guard canTakeBreak else { return }
         let (next, notices) = beginManualBreak(
             state: reminder,
@@ -447,16 +474,16 @@ package final class AppModel {
         onChange?()
     }
 
-    var isPaused: Bool { pausedSince != nil }
+    package var isPaused: Bool { pausedSince != nil }
 
-    /// The pause cover is locked with this Mac's password. Set from the Settings window.
-    var pauseLocks: Bool { defaults.bool(forKey: Self.pauseLocksKey) }
+    /// The pause cover is locked with this computer's password. Set from the Settings window.
+    package var pauseLocks: Bool { defaults.bool(forKey: Self.pauseLocksKey) }
 
     /// A locked pause cover is up, so quitting the app must not take it down.
-    var blocksQuit: Bool { pauseCovering && pauseLocks }
+    package var blocksQuit: Bool { pauseCovering && pauseLocks }
 
     /// A break or the pause cover is on the screen. Hiding the app would take it down and leave only the dimmed backlight.
-    var coverIsUp: Bool { covering || pauseCovering || planCovering }
+    package var coverIsUp: Bool { covering || pauseCovering || planCovering }
 
     enum Unlocked: Sendable { case unpause, peek, planUnlock }
 
@@ -466,18 +493,20 @@ package final class AppModel {
         case .peek: peek()
         case .planUnlock:
             let now = Date()
-            grantPass(unlockPass(todayBlocks(now), day: civilDay(now), minute: minuteOfDay(now)))
+            grantPass(unlockPass(accountPlan, todayBlocks(now), day: civilDay(now), minute: minuteOfDay(now)))
         }
     }
 
-    /// Asks for the Mac's password, in the cover, before leaving a locked pause, and always before
-    /// unlocking outside the plan. A Mac with no account to check against does not lock anyone out.
+    /// Asks for the computer's password, in the cover, before leaving a locked pause, and always before
+    /// unlocking outside the plan. A computer with no account to check against does not lock anyone out.
     /// The field is on every display, so a click on another display's button just moves the typing there.
     private func unlock(then next: Unlocked) {
         guard pauseLocks || next == .planUnlock else { return proceed(next) }
-        guard MacPassword.canCheck() else { return proceed(next) }
+        guard system.canCheckPassword() else { return proceed(next) }
         pendingUnlock = next
-        let caption = next == .planUnlock ? "Enter your Mac password to use it outside your plan" : "Enter your Mac password to unlock"
+        let word = LocalMachine.word
+        let during = accountPlan.blocksAre == .off ? "during time off" : "outside your plan"
+        let caption = next == .planUnlock ? "Enter your \(word) password to use it \(during)" : "Enter your \(word) password to unlock"
         pauseOverlay.askPassword(caption: caption)
     }
 
@@ -485,7 +514,7 @@ package final class AppModel {
         guard let next = pendingUnlock, !checkingPassword else { return }
         checkingPassword = true
         Task { @MainActor [weak self] in
-            let ok = await MacPassword.check(secret)
+            let ok = await self?.system.checkPassword(secret) ?? false
             guard let self else { return }
             self.checkingPassword = false
             // The ask may have been cancelled, or the cover lowered (at a block's start, say), while checking.
@@ -501,7 +530,7 @@ package final class AppModel {
     private var pauseCovering: Bool { pausedSince != nil && peekTimer == nil }
 
     /// Away while an agent works: the Mac stays awake, the screen is covered, and nothing counts.
-    func pause() {
+    package func pause() {
         guard pausedSince == nil else { return }
         // A pause of one's own takes the cover over; the plan's comes back after the unpause if still due.
         lowerPlanCover()
@@ -511,7 +540,7 @@ package final class AppModel {
     }
 
     /// Five minutes of normal use. Time counts again until the cover comes back.
-    func peek() {
+    package func peek() {
         guard pausedSince != nil, peekTimer == nil else { return }
         pauseOverlay.hide()
         fitActivationPolicy()
@@ -524,7 +553,7 @@ package final class AppModel {
         onChange?()
     }
 
-    func unpause() {
+    package func unpause() {
         guard pausedSince != nil else { return }
         pausedSince = nil
         peekTimer?.invalidate()
@@ -545,18 +574,18 @@ package final class AppModel {
         }
         // pauseCovering is already true here, so this steps out of the Dock before the cover goes up.
         fitActivationPolicy()
-        pauseOverlay.show(since: since, locked: pauseLocks)
+        pauseOverlay.show(since: since, locked: pauseLocks, face: nil)
         onChange?()
     }
 
-    func toggleBreaks() {
+    package func toggleBreaks() {
         var next = plan
         next.enabled.toggle()
         replacePlan(next)
     }
 
     /// A local edit. Signed in, it goes to the account right away; signed out, it stays on this Mac.
-    func replacePlan(_ saved: BreakPlan) {
+    package func replacePlan(_ saved: BreakPlan) {
         applyPlan(saved)
         if signedIn {
             defaults.set(true, forKey: Self.breaksDirtyKey)
@@ -580,7 +609,7 @@ package final class AppModel {
     }
 
     /// Opening the menu or a window, or waking, checks at once instead of waiting for the timer.
-    func checkSoon() {
+    package func checkSoon() {
         if let last = lastCheckAt, Date().timeIntervalSince(last) < Self.checkAtMostEverySeconds { return }
         checkIn()
     }
@@ -636,20 +665,19 @@ package final class AppModel {
     }
 
     /// Clears everything of Workholic's that would stand in the way: the covers, the locked pause's
-    /// kiosk mode that blocks shutting down, and the quit guard. Then asks macOS to shut down.
+    /// kiosk mode that blocks shutting down, and the quit guard. Then asks the system to shut down.
     private func shutDown(api: ApiClient, deviceToken: String, commandId: String) {
-        let status = clearAndShutDown()
-        guard status != noErr else { return }
+        guard let refused = clearAndShutDown() else { return }
         let deviceId = deviceId
         Task {
             _ = try? await api.ackCommand(
-                deviceToken: deviceToken, deviceId: deviceId, commandId: commandId, result: "failed:apple-event \(status)"
+                deviceToken: deviceToken, deviceId: deviceId, commandId: commandId, result: "failed:\(refused.code)"
             )
         }
     }
 
-    /// The Apple Event's status. On a refusal Workholic carries on as before.
-    private func clearAndShutDown() -> OSStatus {
+    /// Nil when the system took the request. On a refusal Workholic carries on as before.
+    private func clearAndShutDown() -> ShutdownRefused? {
         shuttingDown = true
         if reminder.activeBreak != nil {
             reminder = skipBreak(state: reminder)
@@ -661,12 +689,12 @@ package final class AppModel {
         peekTimer = nil
         pauseOverlay.hide()
         power.release()
-        NSApp.presentationOptions = []
+        system.endKioskMode()
         store.seal()
         onChange?()
-        let status = SystemShutdown.request()
-        if status != noErr { shuttingDown = false }
-        return status
+        let refused = system.requestShutdown()
+        if refused != nil { shuttingDown = false }
+        return refused
     }
 
     /// The settings check on its own: one small request for the limit and when breaks last changed.
@@ -780,7 +808,7 @@ package final class AppModel {
         return created
     }
 
-    @objc private func willSleep() {
+    private func willSleep() {
         store.seal()
         let (next, notices) = reminderStep(
             state: reminder,
@@ -792,13 +820,13 @@ package final class AppModel {
         onChange?()
     }
 
-    @objc private func didWake() {
+    private func didWake() {
         tick()
         checkSoon()
     }
 
     private func tick() {
-        let sample = machineSample()
+        let sample = system.sample()
         let previous = lastSample
         lastSample = sample
         let broke = previous.map { sample.uptimeMs + 2_000 < $0.uptimeMs } ?? false
@@ -826,7 +854,7 @@ package final class AppModel {
             config: config
         )
         store.apply(step: step, displayName: sample.displayName, idleMs: sample.idleMs)
-        onCall = callInProgress()
+        onCall = system.callInProgress()
         let now = Date()
         let over = overLimit(now: now)
         // Past the limit, the overtime stretch replaces the every-few-minutes one.
@@ -978,12 +1006,12 @@ package final class AppModel {
 
     private func runScheduledShutdown() {
         // A call that started during the countdown wins.
-        if callInProgress() {
+        if system.callInProgress() {
             noteShutdown("Scheduled shutdown skipped today: a call was going.")
             return
         }
-        let status = clearAndShutDown()
-        noteShutdown(status == noErr ? "Shutting down…" : "Scheduled shutdown did not go through (macOS said \(status)).")
+        let refused = clearAndShutDown()
+        noteShutdown(refused.map { "Scheduled shutdown did not go through (\($0.said))." } ?? "Shutting down…")
     }
 
     private func noteShutdown(_ note: String) {
@@ -1041,12 +1069,12 @@ package final class AppModel {
         return Int64(seconds) * 1_000
     }
 
-    /// The daily limit, which holds only on a day without blocks. A block date's blocks are not a limit.
+    /// The daily limit: every day in time off; with blocks of work, only on a day without blocks.
     private func committedMs(now: Date) -> Int64? {
-        limitApplies(todayBlocks(now)) ? ceilingMs : nil
+        limitApplies(accountPlan, todayBlocks(now)) ? ceilingMs : nil
     }
 
-    func scheduleSync() {
+    package func scheduleSync() {
         Task { await self.sync() }
     }
 
@@ -1058,7 +1086,7 @@ package final class AppModel {
             let enrolled = try await api.enroll(
                 sessionToken: session.sessionToken,
                 deviceId: deviceId,
-                displayName: Host.current().localizedName ?? "Mac"
+                displayName: system.deviceName
             )
             TokenStore.set("device", enrolled.deviceToken)
             problem = nil
@@ -1188,22 +1216,21 @@ package final class AppModel {
     /// another app's full-screen Space: the break would only dim the screen. So while a cover
     /// is up the app is a menu bar app again, and the Dock icon comes back after.
     private func fitActivationPolicy() {
-        let policy: NSApplication.ActivationPolicy = coverIsUp || !appWindow.isVisible ? .accessory : .regular
-        if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+        system.showInDock(!coverIsUp && appWindow.isVisible)
     }
 
     private func endBreak() {
         uncover()
         // Whatever path ended the break, the screen comes back to full brightness unless the pause cover has it.
-        if !pauseCovering { backlight.restore() }
+        if !pauseCovering { backlight.restore(animated: true) }
         countdownTimer?.invalidate()
         countdownTimer = nil
         lastCountdownAt = nil
     }
 
     private func countdownTick() {
-        let awake = CGDisplayIsAsleep(CGMainDisplayID()) == 0
-        let call = callInProgress()
+        let awake = system.displayAwake()
+        let call = system.callInProgress()
         onCall = call
         let now = Date()
         var elapsedMs: Int64 = 1_000
@@ -1217,7 +1244,7 @@ package final class AppModel {
         reminder = next
         switch effect {
         case .running(let remaining):
-            overlay.update(remainingMs: remaining)
+            overlay.update(message: nil, remainingMs: remaining)
         case .finished:
             endBreak()
             onChange?()
@@ -1240,11 +1267,19 @@ package final class AppModel {
     }
 }
 
-func formatDuration(_ ms: Int64) -> String {
+package func formatDuration(_ ms: Int64) -> String {
     let minutes = max(0, ms) / 60_000
     let hours = minutes / 60
     let rest = minutes % 60
     if hours > 0 && rest == 0 { return "\(hours)h" }
     if hours > 0 { return "\(hours)h \(rest)m" }
     return "\(rest)m"
+}
+
+/// A break's countdown, as in "4:05".
+package func formatCountdown(_ ms: Int64) -> String {
+    let total = max(0, ms) / 1000
+    let minutes = total / 60
+    let seconds = total % 60
+    return String(format: "%d:%02d", minutes, seconds)
 }

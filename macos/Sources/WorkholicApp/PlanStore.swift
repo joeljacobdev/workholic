@@ -4,11 +4,13 @@ import WorkholicCore
 /// The account's day plan as this Mac last heard it, with its version, so the check asks for it
 /// only when it changed. And the pass that lets this Mac be used outside the blocks for a while.
 enum PlanStore {
-    private static let planKey = "accountPlan"
-    private static let updatedAtKey = "accountPlanUpdatedAt"
+    private static let planKey = "dayPlan"
+    private static let updatedAtKey = "dayPlanUpdatedAt"
     private static let passKey = "plannerPass"
-    /// Left by builds before the account plan: this Mac's own budget mode, task list, and shutdown.
-    private static let oldKeys = ["budgetMode", "dayBudget", "shutdownSchedule"]
+    /// Left by older builds: this Mac's own budget mode, task list, and shutdown; and the plan as the
+    /// server sends it to builds before time off (blocks of work, without `blocks_are`). Dropping that
+    /// copy makes the first check fetch the plan again, with what its blocks mean.
+    private static let oldKeys = ["budgetMode", "dayBudget", "shutdownSchedule", "accountPlan", "accountPlanUpdatedAt"]
 
     /// The default plan when none is stored, or when the stored one fails the Mac's own checks.
     static func plan(defaults: UserDefaults = LocalMachine.defaults) -> AccountPlan {
