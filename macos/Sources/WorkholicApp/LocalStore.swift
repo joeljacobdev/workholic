@@ -90,10 +90,11 @@ package final class LocalStore {
         case .sealAndStart(let appKey, let wallMs, let uptimeMs):
             seal()
             start(appKey: appKey, displayName: displayName, wallMs: wallMs, uptimeMs: uptimeMs)
-        case .fillSeal(let fillMs, let restartWallMs, let restartUptimeMs, let appKey):
+        case .fillSeal(let fillMs, let restartWallMs, let restartUptimeMs, let carryMs, let appKey):
             extend(addMs: fillMs, idleMs: idleMs)
             seal()
             start(appKey: appKey, displayName: displayName, wallMs: restartWallMs, uptimeMs: restartUptimeMs)
+            extend(addMs: carryMs, idleMs: idleMs)
         }
     }
 

@@ -174,8 +174,8 @@ public func attendedAddMs(_ step: CaptureStep) -> Int64 {
     switch step {
     case .extend(let addMs):
         return max(0, addMs)
-    case .fillSeal(let fillMs, _, _, _):
-        return max(0, fillMs)
+    case .fillSeal(let fillMs, _, _, let carryMs, _):
+        return max(0, fillMs) + max(0, carryMs)
     case .hold, .start, .seal, .sealAndStart:
         return 0
     }

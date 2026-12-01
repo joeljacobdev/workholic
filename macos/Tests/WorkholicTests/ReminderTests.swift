@@ -174,8 +174,9 @@ final class ReminderTests: XCTestCase {
     func testAttendedAddCountsOnlyExtendedTime() {
         XCTAssertEqual(attendedAddMs(.extend(addMs: 20_000)), 20_000)
         XCTAssertEqual(
-            attendedAddMs(.fillSeal(fillMs: 10_000, restartWallMs: 300_000, restartUptimeMs: 300_000, appKey: "Mail")),
-            10_000
+            attendedAddMs(.fillSeal(fillMs: 10_000, restartWallMs: 300_000, restartUptimeMs: 300_000, carryMs: 10_000, appKey: "Mail")),
+            20_000,
+            "the time kept and the time carried into the next slice"
         )
         XCTAssertEqual(attendedAddMs(.hold), 0)
         XCTAssertEqual(attendedAddMs(.start(appKey: "Mail", wallMs: 1, uptimeMs: 1)), 0)
