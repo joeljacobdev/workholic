@@ -45,10 +45,12 @@ package enum LocalMachine {
     package static let word = "computer"
     /// What the account records as the device's platform.
     package static let platform = "linux"
+    /// `$XDG_CONFIG_HOME/workholic`, else `~/.config/workholic` (the home folder comes from the user
+    /// database, not `$HOME`).
     package static var folder: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config", isDirectory: true)
-            .appendingPathComponent("workholic", isDirectory: true)
+        let config = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0, isDirectory: true) : nil }
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config", isDirectory: true)
+        return config.appendingPathComponent("workholic", isDirectory: true)
     }
     /// The settings file in the folder above, not one beside it named after the program.
     nonisolated(unsafe) package static let defaults: UserDefaults = {

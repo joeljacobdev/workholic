@@ -192,30 +192,23 @@ Left:
 - [x] Commit, merge into `main`.
 - [ ] Not yet seen in the owner's own session: GNOME loads it only after a log out and in.
 
-### 3. One Swift codebase for Mac and Linux: about 30% done (branch `linux-app-wip`, pushed; worktree `agent-a8bb32bd86ed20a92`)
-The work so far is committed on the branch `linux-app-wip`, on top of `main`, and pushed. It is kept off `main`
-because it does not build yet, and `make install` on the Mac builds from `main`.
-Done: shared files moved into `Sources/WorkholicApp/` (AppModel, ApiClient, ApiOrigin, LocalStore, PlanStore,
-TokenStore, BreakPlan, the shutdown script runner); `Platform.swift` with the protocols AppModel uses (system
-hooks, break cover, pause cover, breaks editor, app window, dimming, staying awake, shutdown warning);
-`Sources/CSQLite/` for SQLite on Linux; small edits to five Mac files.
-Left:
-- [ ] Finish taking the last AppKit uses out of `AppModel.swift` (3 left) behind the protocols.
-- [ ] Mac side: each AppKit class conforms to its protocol; `main.swift` builds the Mac platform. Cannot be built
-      here; list every Mac file changed for the owner.
-- [ ] `Sources/WorkholicLinux/` (does not exist yet, so `swift build` fails now): the B2 table, talking to the
-      extension through `gdbus`, `~/.config/workholic/` for files, children ended on quit.
-- [ ] `linux/workholic.service` and `make install` choosing Linux (B4).
-- [ ] `swift build` and `swift test` on Linux; run the binary once without the extension and stop it cleanly.
-- [ ] Commit on `linux-app-wip`, merge into `main`, delete the branch, remove the worktree.
+### 3. One Swift codebase for Mac and Linux: done (2026-12-01, branch `linux-app-wip`)
+- [x] AppModel has no AppKit left; the Mac's AppKit classes conform in `Sources/Workholic/MacPlatform.swift`.
+      Mac files changed (cannot be built here): `MacPlatform.swift` (new), `main.swift`, `Sampler.swift`,
+      `AppWindow.swift`, `BreakEditor.swift`, `BreakOverlay.swift`, `PauseOverlay.swift`, `ShutdownWarning.swift`.
+- [x] `Sources/WorkholicLinux/`: `gdbus` to the extension, `~/.config/workholic/` for files (settings read back
+      from there by a second process), children ended on quit.
+- [x] `linux/workholic.service` and `make install` choosing Linux; the first install turns on start at login,
+      as the Mac's first launch does.
+- [x] `swift build`, `swift test` (89 pass) on Linux.
+- [x] End to end in a headless GNOME Shell 50 against a local worker: the login dialog, signing in, the
+      device listed as Linux, the "Time off" cover with "15 more minutes" and "Unlock until 08:33", the menu
+      line "Time off until 08:33.", "15 more minutes" lowering the cover, a clean exit on SIGTERM.
+- [ ] Merge into `main`, delete the branch, remove the worktree.
 
-### 4. Time-off rules in the shared Swift rules: not started (waits for 3)
-The failing Swift tests are on `main` in `macos/Tests/WorkholicTests/AccountPlanTests.swift`.
-- [ ] `AccountPlan.blocksAre` (`blocks_are`, missing reads "off", default `.off`), 12 blocks, and the "off" rules:
-      `limitApplies(plan, blocks)`, `plannerCovers`, `unlockPass(plan, blocks, day:, minute:)`, `planShutdownRule`.
-- [ ] AppModel's cover text and menu line for time off ("Time off until 18:00").
-- [ ] Ask the server with `?plan_kinds=off` from the Mac and Linux apps.
-- [ ] `swift test` passes.
+### 4. Time-off rules in the shared Swift rules: done (2026-12-01)
+- [x] `blocks_are`, 12 blocks, the "off" rules, the cover text and menu line, `?plan_kinds=off`; Part C's
+      per-date meaning on the server, the page, and in Swift.
 
 ### 5. Finish
 - [ ] `make install` on this PC; log out and in (owner); see the top-bar item, plan a time-off block a few minutes
@@ -266,3 +259,11 @@ The failing Swift tests are on `main` in `macos/Tests/WorkholicTests/AccountPlan
 - In "off", the "after the limit" shutdown choice is the only plan-following one ("After the limit").
 - Blocks per date raised from 8 to 12 (needed so the conversion fits).
 - No dimming on Linux.
+- Linux: the login dialog does not fill in the last username.
+- Linux: "Lock" is in the top-bar menu.
+- Linux: the screen is kept awake with `gnome-session-inhibit` (GNOME does not honour systemd's idle hold).
+- Linux: after a wrong password the typed text stays in the field.
+- On Settings, a date whose blocks mean the other kind than the switch says so before its blocks
+  ("Time off: 20:00–midnight" or "Work: 09:00–18:00").
+- "Every day follows the daily limit" and "After the limit" switch to the work wording as soon as any date has
+  blocks of work, so they stay true with dates of both kinds.

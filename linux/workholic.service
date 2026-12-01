@@ -1,0 +1,15 @@
+# Workholic on Linux: runs while you are logged in to GNOME. `make install` writes it to
+# ~/.config/systemd/user/ with the version filled in; the app's "Open at login" switch enables it.
+[Unit]
+Description=Workholic
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/workholic
+Environment=WORKHOLIC_VERSION=@VERSION@
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
