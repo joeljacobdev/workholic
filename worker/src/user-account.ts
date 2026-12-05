@@ -39,6 +39,7 @@ export interface IntervalInput {
 export interface UploadResult {
   status: number;
   error?: string;
+  device_id?: string;
   batch_id?: string;
   accepted?: number;
   duplicate_intervals?: number;
@@ -73,7 +74,7 @@ export interface DeviceInfo {
   shutdown: ShutdownState | null;
 }
 
-export type CommandResult<T> = T | { error: string; status: number };
+export type CommandResult<T> = T | { error: string; status: number; device_id?: string };
 
 /** What the device reports back. "delivered" comes before it acts; "failed:<reason>" after, if acting failed. */
 const COMMAND_RESULT = /^(delivered|failed:[\w .:-]{1,120})$/;
@@ -366,13 +367,12 @@ export class UserAccount extends DurableObject<Env> {
     if (!device) return { error: "bad_token", status: 401 };
     if (device.revoked_at_ms !== null) return { error: "revoked", status: 401 };
     if (!isComputer(device.platform) || device.role !== "collector") return { error: "not_collector", status: 403 };
-    if (input.pathDeviceId !== device.device_id) return { error: "bad_device_id", status: 422 };
+    if (input.pathDeviceId !== device.device_id) return { error: "bad_device_id", device_id: device.device_id, status: 422 };
     return this.applyUpload(device.device_id, input);
   }
 
   async stats(input: { token: string; now: number; from: string | null; to: string | null }): Promise<StatsResult | null> {
-    const allowed = (await this.sessionFor(input.token, input.now)) || (await this.deviceFor(input.token));
-    if (!allowed) return null;
+    if (!(await this.reader(input.token, input.now))) return null;
     const user = this.requireUser();
     const today = dayKey(input.now, user.timezone);
     const from = input.from ?? today;
@@ -392,8 +392,7 @@ export class UserAccount extends DurableObject<Env> {
 
   // One day computed fresh from the raw intervals, with the credited timeline.
   async dayDetail(input: { token: string; now: number; day: string }): Promise<DayDetailResult | null> {
-    const allowed = (await this.sessionFor(input.token, input.now)) || (await this.deviceFor(input.token));
-    if (!allowed) return null;
+    if (!(await this.reader(input.token, input.now))) return null;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.day)) return { error: "bad_day", status: 422 };
     const user = this.requireUser();
     let window: { startMs: number; endMs: number };
@@ -443,8 +442,7 @@ export class UserAccount extends DurableObject<Env> {
     dayPlanUpdatedAtMs: number;
     overtime: OvertimeBreak;
   } | null> {
-    const allowed = (await this.sessionFor(input.token, input.now)) || (await this.deviceFor(input.token));
-    if (!allowed) return null;
+    if (!(await this.reader(input.token, input.now))) return null;
     const user = this.requireUser();
     const plan = this.storedPlan();
     return {
@@ -527,8 +525,7 @@ export class UserAccount extends DurableObject<Env> {
 
   // updated_at_ms is 0 until someone saves, so a Mac knows to upload its own copy.
   async breaks(input: { token: string; now: number }): Promise<(BreakSettings & { updated_at_ms: number }) | null> {
-    const allowed = (await this.sessionFor(input.token, input.now)) || (await this.deviceFor(input.token));
-    if (!allowed) return null;
+    if (!(await this.reader(input.token, input.now))) return null;
     const row = this.ctx.storage.sql
       .exec<{ settings_json: string; updated_at_ms: number }>("SELECT settings_json, updated_at_ms FROM break_settings WHERE id = 1")
       .toArray()[0];
@@ -655,11 +652,12 @@ export class UserAccount extends DurableObject<Env> {
     return { go: false };
   }
 
-  private async liveDevice(token: string, pathDeviceId: string): Promise<{ deviceId: string } | { error: string; status: number }> {
+  /** A token sent with another device's id is refused with its own id, so a computer that lost its id can take it back. */
+  private async liveDevice(token: string, pathDeviceId: string): Promise<CommandResult<{ deviceId: string }>> {
     const device = await this.deviceFor(token);
     if (!device) return { error: "bad_token", status: 401 };
     if (device.revoked_at_ms !== null) return { error: "revoked", status: 401 };
-    if (device.device_id !== pathDeviceId) return { error: "bad_device_id", status: 403 };
+    if (device.device_id !== pathDeviceId) return { error: "bad_device_id", device_id: device.device_id, status: 403 };
     return { deviceId: device.device_id };
   }
 
@@ -713,6 +711,14 @@ export class UserAccount extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE session SET revoked_at_ms = ? WHERE revoked_at_ms IS NULL", now);
   }
 
+  async signOutDevice(input: { token: string; now: number }): Promise<void> {
+    this.ctx.storage.sql.exec(
+      "UPDATE device SET revoked_at_ms = ? WHERE token_hash = ? AND revoked_at_ms IS NULL",
+      input.now,
+      await sha256Hex(input.token),
+    );
+  }
+
   async endSession(input: { token: string; now: number }): Promise<void> {
     this.ctx.storage.sql.exec(
       "UPDATE session SET revoked_at_ms = ? WHERE token_hash = ? AND revoked_at_ms IS NULL",
@@ -745,6 +751,13 @@ export class UserAccount extends DurableObject<Env> {
       .toArray()[0];
     if (!row || row.revoked_at_ms !== null || row.expires_at_ms <= now) return null;
     return { session_id: row.session_id };
+  }
+
+  /** Reads take a live session or a signed-in computer. */
+  private async reader(token: string, now: number): Promise<boolean> {
+    if (await this.sessionFor(token, now)) return true;
+    const device = await this.deviceFor(token);
+    return device !== null && device.revoked_at_ms === null;
   }
 
   private async deviceFor(token: string): Promise<DeviceRow | null> {
@@ -884,11 +897,14 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   private creditFor(window: { startMs: number; endMs: number }): DayCredit {
+    // The index is sorted by start, so without a lowest start the query reads every older interval too.
+    // An interval lasts at most MAX_DURATION_MS, so one that reaches into the day starts no earlier than this.
     const rows = this.ctx.storage.sql
       .exec<StoredInterval>(
-        "SELECT device_id, start_wall_ms, end_wall_ms, app_key, input_marks_json FROM interval WHERE end_wall_ms > ? AND start_wall_ms < ?",
-        window.startMs,
+        "SELECT device_id, start_wall_ms, end_wall_ms, app_key, input_marks_json FROM interval WHERE start_wall_ms > ? AND start_wall_ms < ? AND end_wall_ms > ?",
+        window.startMs - MAX_DURATION_MS,
         window.endMs,
+        window.startMs,
       )
       .toArray();
     const raw: RawInterval[] = rows.map((row) => {

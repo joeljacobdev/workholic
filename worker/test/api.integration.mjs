@@ -286,7 +286,12 @@ try {
     "the order check carries the settings check",
   );
   assert.equal((await request(commandsPath, { token: web })).status, 401, "a session cannot read a device's orders");
-  assert.equal((await request(`/v1/devices/${otherId}/commands`, { token: device })).status, 403, "a device reads only its own orders");
+  const foreign = await request(`/v1/devices/${otherId}/commands`, { token: device });
+  assert.equal(foreign.status, 403, "a device reads only its own orders");
+  assert.deepEqual(foreign.body, { error: "bad_device_id", device_id: deviceId }, "the refusal names the token's own device");
+  const foreignUpload = await request(`/v1/devices/${otherId}/intervals:upload`, { method: "POST", token: device, body: uploadBody });
+  assert.equal(foreignUpload.status, 422);
+  assert.deepEqual(foreignUpload.body, { error: "bad_device_id", device_id: deviceId }, "an upload under another id names the token's own device");
 
   const asked = await request(shutdownPath, { method: "POST", token: web });
   assert.equal(asked.status, 200);
@@ -407,6 +412,22 @@ try {
   const listedBoth = (await request("/v1/stats", { token: web })).body.device_info;
   assert.deepEqual(listedBoth.map((info) => info.shutdown?.state), ["pending", "pending"], "the device list shows each Mac's latest");
   for (const id of both) await request(`/v1/devices/${id}/shutdown`, { method: "DELETE", token: web });
+
+  // A computer that signs out is signed out on the server, and its token reads nothing.
+  assert.equal((await request("/v1/logout", { method: "POST", token: second })).status, 200);
+  for (const path of ["/v1/stats", "/v1/days/2026-10-04", "/v1/settings", "/v1/breaks", `/v1/devices/${secondId}/commands`]) {
+    assert.equal((await request(path, { token: second })).status, 401, `a signed-out computer cannot read ${path}`);
+  }
+  const listedOut = (await request("/v1/stats", { token: web })).body.device_info.find((info) => info.device_id === secondId);
+  assert.equal(listedOut.revoked, true, "the device list shows it signed out");
+  assert.equal((await request("/v1/settings", { token: device })).status, 200, "the other computer stays signed in");
+  const back = await request("/v1/devices", {
+    method: "POST",
+    token: web,
+    body: { device_id: secondId, display_name: "linux", platform: "linux", role: "collector" },
+  });
+  assert.equal(back.status, 200, "signing in again brings it back");
+  assert.equal((await request("/v1/settings", { token: back.body.device_token })).status, 200);
 
   const loggedOut = await request("/v1/logout", { method: "POST", token: relogin.body.session_token });
   assert.equal(loggedOut.status, 200);

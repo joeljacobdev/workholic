@@ -165,6 +165,15 @@ enum ApiError: Error, CustomStringConvertible {
         if case .http(let status, _)? = error as? ApiError { return status == 401 }
         return false
     }
+
+    /// The id of the device the token belongs to, when the server refused the id that was sent.
+    static func ownDeviceId(_ error: Error) -> String? {
+        guard case .http(_, let text)? = error as? ApiError,
+              let body = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              body["error"] as? String == "bad_device_id"
+        else { return nil }
+        return body["device_id"] as? String
+    }
 }
 
 struct ApiClient {
@@ -172,6 +181,16 @@ struct ApiClient {
 
     func login(username: String, password: String) async throws -> LoginResponse {
         try await send(path: "/v1/login", method: "POST", token: nil, body: ["username": username, "password": password])
+    }
+
+    /// Ends a session, or signs a computer out when given its device token.
+    func logout(token: String) async throws {
+        var request = URLRequest(url: baseURL.appending(path: "/v1/logout"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (_, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if !(200..<300).contains(status) { throw ApiError.http(status: status, text: "HTTP \(status)") }
     }
 
     func enroll(sessionToken: String, deviceId: String, displayName: String) async throws -> EnrollResponse {

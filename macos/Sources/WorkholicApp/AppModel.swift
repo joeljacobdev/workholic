@@ -228,6 +228,11 @@ package final class AppModel {
     }
 
     package func logout() {
+        let tokens = ["session", "device"].compactMap { TokenStore.get($0) }
+        if !tokens.isEmpty {
+            let api = ApiClient(baseURL: ApiOrigin.baseURL)
+            Task.detached { for token in tokens { try? await api.logout(token: token) } }
+        }
         TokenStore.delete("session")
         TokenStore.delete("device")
         defaults.removeObject(forKey: Self.breaksDirtyKey)
@@ -632,9 +637,13 @@ package final class AppModel {
         defer { commandsBusy = false }
         let api = ApiClient(baseURL: ApiOrigin.baseURL)
         // A failed check is retried with the next one. It never signs out: that is the session's job.
-        guard let pending = try? await api.commands(
-            deviceToken: device, deviceId: deviceId, planAt: accountPlanAt
-        ) else { return true }
+        let pending: CommandsResponse
+        do {
+            pending = try await api.commands(deviceToken: device, deviceId: deviceId, planAt: accountPlanAt)
+        } catch {
+            adoptOwnDeviceId(error)
+            return true
+        }
         if let at = pending.dayPlanUpdatedAtMs, let sent = pending.dayPlan {
             adoptPlan(sent.flatMap { validAccountPlan($0) ? $0 : nil } ?? AccountPlan(), at: at)
         }
@@ -806,6 +815,12 @@ package final class AppModel {
         let created = UUID().uuidString.lowercased()
         defaults.set(created, forKey: "deviceId")
         return created
+    }
+
+    /// The device token outlives a lost id: the id the server names for the token is this computer's.
+    private func adoptOwnDeviceId(_ error: Error) {
+        guard let own = ApiError.ownDeviceId(error) else { return }
+        defaults.set(own, forKey: "deviceId")
     }
 
     private func willSleep() {
@@ -1167,6 +1182,7 @@ package final class AppModel {
             if text.contains("clock_offset") {
                 store.markIneligible(rows.map(\.intervalId))
             }
+            adoptOwnDeviceId(error)
             throw error
         }
     }

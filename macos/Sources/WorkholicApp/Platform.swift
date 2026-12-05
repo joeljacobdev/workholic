@@ -55,8 +55,22 @@ package enum LocalMachine {
     /// The settings file in the folder above, not one beside it named after the program.
     nonisolated(unsafe) package static let defaults: UserDefaults = {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return UserDefaults(suiteName: folder.appendingPathComponent("settings").path) ?? .standard
+        return SavingDefaults(suiteName: folder.appendingPathComponent("settings").path) ?? .standard
     }()
+
+    /// Foundation on Linux writes the settings file only on `synchronize()`, never by itself, so each
+    /// change is written as it is made; otherwise a restart forgets this computer's device id.
+    private final class SavingDefaults: UserDefaults {
+        override func set(_ value: Any?, forKey defaultName: String) {
+            super.set(value, forKey: defaultName)
+            synchronize()
+        }
+
+        override func removeObject(forKey defaultName: String) {
+            super.removeObject(forKey: defaultName)
+            synchronize()
+        }
+    }
     #else
     package static let word = "Mac"
     package static let platform = "macos"

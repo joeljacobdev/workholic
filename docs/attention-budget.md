@@ -759,7 +759,7 @@ Bootstrap token. Revokes the previous owner token hash, returns a new owner toke
 Owner bearer. Returns `{ "session_token", "expires_at_ms" }` and sets the cookie. Expires 30 days after last use; any authenticated request more than a day after the last renewal pushes it out again.
 
 **`DELETE /v1/sessions/current`**
-Session. Sets `revoked_at_ms`.
+Session. Sets `revoked_at_ms`. The server serves this as `POST /v1/logout`, which also takes a device token: that device's `revoked_at_ms` is set, and signing in again on it clears it. The app's sign-out sends both its tokens there.
 
 **`POST /v1/devices`** (enroll)
 Session or owner.

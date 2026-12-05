@@ -3,7 +3,7 @@ import { isValidTimeZone } from "./day";
 import { Directory, normalizeUsername, passwordAccepted } from "./directory";
 import { ensureCurrent } from "./fresh";
 import { sameSecret, sha256Hex } from "./password";
-import { SESSION_MS, SESSION_RENEW_AFTER_MS, UserAccount, type IntervalInput } from "./user-account";
+import { SESSION_MS, SESSION_RENEW_AFTER_MS, UserAccount, type CommandResult, type IntervalInput } from "./user-account";
 
 export { Directory, UserAccount };
 
@@ -227,8 +227,9 @@ async function logout(request: Request, env: Env): Promise<Response> {
   const found = await directory(env).findToken({ tokenHash, now: Date.now() });
   if (found) {
     await ensureCurrent(env, found.userId, account(env, found.userId));
-    await account(env, found.userId).endSession({ token, now: Date.now() });
-    await directory(env).forgetSession(tokenHash);
+    if (found.kind === "device") await account(env, found.userId).signOutDevice({ token, now: Date.now() });
+    else await account(env, found.userId).endSession({ token, now: Date.now() });
+    await directory(env).forgetToken(tokenHash);
   }
   return json({ ok: true });
 }
@@ -366,8 +367,11 @@ async function uploadIntervals(request: Request, env: Env, deviceId: string): Pr
   return json(body, status);
 }
 
-function commandResponse<T extends object>(result: T | { error: string; status: number }): Response {
-  if ("error" in result && "status" in result) return json({ error: result.error }, result.status);
+function commandResponse<T extends object>(result: CommandResult<T>): Response {
+  if ("error" in result && "status" in result) {
+    const { status, ...refusal } = result;
+    return json(refusal, status);
+  }
   return json(result);
 }
 

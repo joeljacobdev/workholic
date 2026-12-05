@@ -93,8 +93,8 @@ export class Directory extends DurableObject<Env> {
     this.ctx.storage.sql.exec("DELETE FROM token WHERE user_id = ? AND kind = 'session'", input.userId);
   }
 
-  async forgetSession(tokenHash: string): Promise<void> {
-    this.ctx.storage.sql.exec("DELETE FROM token WHERE token_hash = ? AND kind = 'session'", tokenHash);
+  async forgetToken(tokenHash: string): Promise<void> {
+    this.ctx.storage.sql.exec("DELETE FROM token WHERE token_hash = ?", tokenHash);
   }
 
   async verify(input: { username: string; password: string }): Promise<{ userId: string; username: string } | null> {
@@ -122,7 +122,7 @@ export class Directory extends DurableObject<Env> {
 
   async rememberToken(input: { tokenHash: string; userId: string; kind: "session" | "device"; deviceId: string | null; expiresAtMs: number | null }): Promise<void> {
     if (input.kind === "device" && input.deviceId) {
-      this.ctx.storage.sql.exec("DELETE FROM token WHERE device_id = ? AND kind = 'device'", input.deviceId);
+      this.ctx.storage.sql.exec("DELETE FROM token WHERE device_id = ? AND kind = 'device' AND user_id = ?", input.deviceId, input.userId);
     }
     this.ctx.storage.sql.exec("DELETE FROM token WHERE token_hash = ?", input.tokenHash);
     this.ctx.storage.sql.exec(
