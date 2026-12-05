@@ -251,6 +251,64 @@ try {
   assert.equal(moved.body.days[0].credited_ms, 0);
   assert.equal(moved.body.days[1].credited_ms, 120_000);
 
+  // Days before yesterday are folded into runs; a day reads the same before and after, and after a piece is sent twice.
+  const cleanA = "c1c1c1c1-3a1a-4e0a-9f1a-0c2b7a6d5e11";
+  const cleanB = "c2c2c2c2-3a1a-4e0a-9f1a-0c2b7a6d5e11";
+  const tokens = {};
+  for (const [id, name] of [[cleanA, "one"], [cleanB, "two"]]) {
+    const made = await request("/v1/devices", {
+      method: "POST",
+      token: session,
+      body: { device_id: id, display_name: name, platform: "macos", role: "collector" },
+    });
+    assert.equal(made.status, 200);
+    tokens[id] = made.body.device_token;
+  }
+  const dayMs = 24 * 60 * 60 * 1000;
+  const old = Math.floor(Date.now() / dayMs) * dayMs - 3 * dayMs + 6 * 60 * 60 * 1000;
+  const oldDay = new Intl.DateTimeFormat("en-CA", { timeZone: "Pacific/Kiritimati" }).format(old);
+  const piece = (id, from, to, appKey, inputAt) => ({
+    ...interval,
+    interval_id: id,
+    start_wall_ms: old + from,
+    end_wall_ms: old + to,
+    duration_ms: to - from,
+    app_key: appKey,
+    input_marks: [
+      { at_ms: old + from + 10_000, input_ms: old + from + 5_000 },
+      { at_ms: old + inputAt, input_ms: old + inputAt },
+    ],
+  });
+  const send = (id, batch, intervals) =>
+    request(`/v1/devices/${id}/intervals:upload`, {
+      method: "POST",
+      token: tokens[id],
+      body: { batch_id: batch, device_wall_at_send: Date.now(), upload_period_ms: 300_000, intervals },
+    });
+  const pieceA1 = piece("a1a1a1a1-bbbb-4ccc-8ddd-eeeeeeeeeeee", 0, 120_000, "Mail", 100_000);
+  const pieceA2 = piece("a2a2a2a2-bbbb-4ccc-8ddd-eeeeeeeeeeee", 120_000, 240_000, "Mail", 150_000);
+  const pieceB1 = piece("b1b1b1b1-bbbb-4ccc-8ddd-eeeeeeeeeeee", 60_000, 180_000, "Notes", 170_000);
+  assert.equal((await send(cleanA, "a0a0a0a0-1111-4222-8333-444455556666", [pieceA1, pieceA2])).status, 200);
+  assert.equal((await send(cleanB, "b0b0b0b0-1111-4222-8333-444455556666", [pieceB1])).status, 200);
+  const before = await request(`/v1/days/${oldDay}`, { token: session });
+  assert.equal(before.status, 200, JSON.stringify(before.body));
+  assert.equal(before.body.credited_ms, 240_000);
+  assert.ok(before.body.segments.length > 0);
+  const recent = Date.now() - 60_000;
+  const todayPiece = { ...interval, interval_id: "d1d1d1d1-bbbb-4ccc-8ddd-eeeeeeeeeeee", start_wall_ms: recent - 60_000, end_wall_ms: recent, duration_ms: 60_000, input_marks: [{ at_ms: recent, input_ms: recent }] };
+  assert.equal((await send(cleanA, "a3a3a3a3-1111-4222-8333-444455556666", [todayPiece])).status, 200);
+  const readOld = async () => {
+    const { device_info, ...rest } = (await request(`/v1/days/${oldDay}`, { token: session })).body;
+    return rest;
+  };
+  const { device_info: ignored, ...beforeDay } = before.body;
+  assert.deepEqual(await readOld(), beforeDay, "a cleaned day reads the same");
+  const resent = await send(cleanA, "a4a4a4a4-1111-4222-8333-444455556666", [pieceA1]);
+  assert.equal(resent.status, 200);
+  assert.deepEqual(await readOld(), beforeDay, "a piece sent again is counted once");
+  assert.equal((await send(cleanB, "b5b5b5b5-1111-4222-8333-444455556666", [{ ...todayPiece, interval_id: "d2d2d2d2-bbbb-4ccc-8ddd-eeeeeeeeeeee" }])).status, 200);
+  assert.deepEqual(await readOld(), beforeDay, "and again after it is folded in");
+
   const shortPassword = await request("/v1/admin/password", { method: "POST", bootstrap: token, body: { username: "tester", password: "short" } });
   assert.equal(shortPassword.status, 422);
   const changed = await request("/v1/admin/password", {
@@ -409,7 +467,7 @@ try {
     askedBoth.body.shutdowns.map((entry) => entry.shutdown.command_id),
     "asking twice keeps one order each",
   );
-  const listedBoth = (await request("/v1/stats", { token: web })).body.device_info;
+  const listedBoth = (await request("/v1/stats", { token: web })).body.device_info.filter((info) => [deviceId, secondId].includes(info.device_id));
   assert.deepEqual(listedBoth.map((info) => info.shutdown?.state), ["pending", "pending"], "the device list shows each Mac's latest");
   for (const id of both) await request(`/v1/devices/${id}/shutdown`, { method: "DELETE", token: web });
 

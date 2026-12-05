@@ -3,7 +3,7 @@ import { DEFAULT_BREAKS, mergeBreakSettings, parseOvertime, withBreakDefaults, t
 import { limitCutoff, standingLimit } from "./ceiling";
 import { dayKey, dayWindow, daysTouched } from "./day";
 import { restartIfOlder, type CodeVersion } from "./fresh";
-import { creditDay, type DayCredit, type RawInterval } from "./merge";
+import { cleanDay, creditDay, type DayCredit, type RawInterval } from "./merge";
 import { base64url, sha256Hex } from "./password";
 import { DEFAULT_PLAN, MAX_DATES, legacyShutdown, migrateDayPlan, needsMigration, planForOldMacs, readDayPlan, readDeviceIds, withoutPastDates, type DayPlan, type ShutdownSchedule } from "./plan";
 import { askShutdowns, isComputer, latestShutdown, latestShutdowns, refuseTargets, withdrawShutdown, type ShutdownState } from "./shutdown";
@@ -13,6 +13,9 @@ export type { ShutdownState };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const APP_KEY = /^[A-Za-z0-9._-]{1,200}$/;
 const MAX_DURATION_MS = 305_000;
+// A run starts with pieces that start inside one day (up to 25 h on a clock change) and ends at most one piece later.
+const RUN_REACH_MS = 25 * 60 * 60 * 1000 + MAX_DURATION_MS;
+const CLEANUP_DAYS_PER_UPLOAD = 7;
 const MAX_CLOCK_OFFSET_MS = 900_000;
 // A session lasts 30 days from its last use, not from login. Use pushes the expiry out
 // at most once a day, so a busy client does not write on every request.
@@ -132,7 +135,22 @@ interface StoredInterval {
   [column: string]: SqlStorageValue;
 }
 
-function latestInputMs(marks: Array<{ at_ms: number; input_ms: number }>, startMs: number): number {
+type InputMark = { at_ms: number; input_ms: number };
+
+interface StoredRun {
+  device_id: string;
+  app_key: string;
+  start_ms: number;
+  end_ms: number;
+  input_ms: number;
+  [column: string]: SqlStorageValue;
+}
+
+function latestMark(marks: InputMark[]): InputMark {
+  return marks.reduce((best, mark) => (mark.input_ms >= best.input_ms ? mark : best));
+}
+
+function latestInputMs(marks: InputMark[], startMs: number): number {
   let latest = startMs;
   for (const mark of marks) {
     if (mark.input_ms >= latest) latest = mark.input_ms;
@@ -217,6 +235,14 @@ export class UserAccount extends DurableObject<Env> {
           PRIMARY KEY (device_id, interval_id)
         )`,
         `CREATE INDEX IF NOT EXISTS interval_span ON interval (start_wall_ms, end_wall_ms)`,
+        `CREATE TABLE IF NOT EXISTS interval_run (
+          device_id TEXT NOT NULL,
+          app_key TEXT NOT NULL,
+          start_ms INTEGER NOT NULL,
+          end_ms INTEGER NOT NULL,
+          input_ms INTEGER NOT NULL
+        )`,
+        `CREATE INDEX IF NOT EXISTS interval_run_start ON interval_run (start_ms)`,
         `CREATE TABLE IF NOT EXISTS rollup_day (
           day TEXT PRIMARY KEY,
           credited_ms INTEGER NOT NULL,
@@ -695,7 +721,12 @@ export class UserAccount extends DurableObject<Env> {
     this.ctx.storage.sql.exec("UPDATE user SET timezone = ?", input.timezone);
     this.ctx.storage.sql.exec("DELETE FROM rollup_day");
     const span = this.ctx.storage.sql
-      .exec<{ first: number | null; last: number | null }>("SELECT MIN(start_wall_ms) AS first, MAX(end_wall_ms) AS last FROM interval")
+      .exec<{ first: number | null; last: number | null }>(
+        `SELECT MIN(first) AS first, MAX(last) AS last FROM (
+          SELECT MIN(start_wall_ms) AS first, MAX(end_wall_ms) AS last FROM interval
+          UNION ALL SELECT MIN(start_ms), MAX(end_ms) FROM interval_run
+        )`,
+      )
       .toArray()[0];
     let daysRebuilt = 0;
     if (span?.first != null && span.last != null) {
@@ -819,7 +850,7 @@ export class UserAccount extends DurableObject<Env> {
         interval.app_display_name ?? null,
         interval.source,
         interval.attendance,
-        JSON.stringify(interval.input_marks),
+        JSON.stringify([latestMark(interval.input_marks)]),
         clockOffsetMs,
         interval.boot_id ?? null,
         input.receivedAtMs,
@@ -832,6 +863,7 @@ export class UserAccount extends DurableObject<Env> {
       for (const day of daysTouched(interval.start_wall_ms, interval.end_wall_ms, user.timezone)) dirty.add(day);
     }
     for (const day of dirty) this.rebuildDay(day, user.timezone, input.receivedAtMs);
+    this.cleanOldDays(user.timezone, input.receivedAtMs);
     this.ctx.storage.sql.exec("UPDATE user SET merge_version = merge_version + 1 WHERE user_id = ?", user.user_id);
     this.ctx.storage.sql.exec(
       "UPDATE device SET last_upload_at_ms = ?, clock_offset_ms = ? WHERE device_id = ?",
@@ -900,27 +932,81 @@ export class UserAccount extends DurableObject<Env> {
   }
 
   private creditFor(window: { startMs: number; endMs: number }): DayCredit {
-    // The index is sorted by start, so without a lowest start the query reads every older interval too.
-    // An interval lasts at most MAX_DURATION_MS, so one that reaches into the day starts no earlier than this.
-    const rows = this.ctx.storage.sql
+    return creditDay(this.rowsOverlapping(window.startMs, window.endMs), window.startMs, window.endMs);
+  }
+
+  // Raw pieces and cleaned runs that reach into the span.
+  private rowsOverlapping(startMs: number, endMs: number): RawInterval[] {
+    // The indexes are sorted by start, so without a lowest start the queries read every older row too.
+    // A piece lasts at most MAX_DURATION_MS and a run at most RUN_REACH_MS, so one that reaches in starts no earlier.
+    const pieces = this.ctx.storage.sql
       .exec<StoredInterval>(
         "SELECT device_id, start_wall_ms, end_wall_ms, app_key, input_marks_json FROM interval WHERE start_wall_ms > ? AND start_wall_ms < ? AND end_wall_ms > ?",
-        window.startMs - MAX_DURATION_MS,
-        window.endMs,
-        window.startMs,
+        startMs - MAX_DURATION_MS,
+        endMs,
+        startMs,
       )
-      .toArray();
-    const raw: RawInterval[] = rows.map((row) => {
-      const marks = JSON.parse(row.input_marks_json) as Array<{ at_ms: number; input_ms: number }>;
-      return {
+      .toArray()
+      .map((row) => ({
         deviceId: row.device_id,
         appKey: row.app_key,
         startMs: row.start_wall_ms,
         endMs: row.end_wall_ms,
-        inputMs: latestInputMs(marks, row.start_wall_ms),
-      };
-    });
-    return creditDay(raw, window.startMs, window.endMs);
+        inputMs: latestInputMs(JSON.parse(row.input_marks_json) as InputMark[], row.start_wall_ms),
+      }));
+    const runs = this.ctx.storage.sql
+      .exec<StoredRun>(
+        "SELECT device_id, app_key, start_ms, end_ms, input_ms FROM interval_run WHERE start_ms > ? AND start_ms < ? AND end_ms > ?",
+        startMs - RUN_REACH_MS,
+        endMs,
+        startMs,
+      )
+      .toArray()
+      .map((row) => ({ deviceId: row.device_id, appKey: row.app_key, startMs: row.start_ms, endMs: row.end_ms, inputMs: row.input_ms }));
+    return [...pieces, ...runs];
+  }
+
+  // Folds the oldest days before yesterday into runs, a few days per upload, each day only if its credit stays the same.
+  private cleanOldDays(timeZone: string, now: number): void {
+    const sql = this.ctx.storage.sql;
+    const yesterday = dayKey(dayWindow(dayKey(now, timeZone), timeZone).startMs - 1, timeZone);
+    for (let done = 0; done < CLEANUP_DAYS_PER_UPLOAD; done += 1) {
+      const oldest = sql.exec<{ first: number | null }>("SELECT MIN(start_wall_ms) AS first FROM interval").toArray()[0]?.first;
+      if (oldest == null) return;
+      const day = dayKey(oldest, timeZone);
+      if (day >= yesterday) return;
+      const window = dayWindow(day, timeZone);
+      const pieces = sql
+        .exec<StoredInterval>(
+          "SELECT device_id, start_wall_ms, end_wall_ms, app_key, input_marks_json FROM interval WHERE start_wall_ms >= ? AND start_wall_ms < ?",
+          window.startMs,
+          window.endMs,
+        )
+        .toArray()
+        .map((row) => ({
+          deviceId: row.device_id,
+          appKey: row.app_key,
+          startMs: row.start_wall_ms,
+          endMs: row.end_wall_ms,
+          inputMs: latestInputMs(JSON.parse(row.input_marks_json) as InputMark[], row.start_wall_ms),
+        }));
+      const oldRuns = sql
+        .exec<StoredRun>("SELECT device_id, app_key, start_ms, end_ms, input_ms FROM interval_run WHERE start_ms >= ? AND start_ms < ?", window.startMs, window.endMs)
+        .toArray()
+        .map((row) => ({ deviceId: row.device_id, appKey: row.app_key, startMs: row.start_ms, endMs: row.end_ms, inputMs: row.input_ms }));
+      const inDay = [...pieces, ...oldRuns];
+      const spanStart = Math.min(...inDay.map((row) => row.startMs));
+      const spanEnd = Math.max(...inDay.map((row) => row.endMs));
+      const others = this.rowsOverlapping(spanStart, spanEnd).filter((row) => row.startMs < window.startMs || row.startMs >= window.endMs);
+      const runs = cleanDay(inDay, others);
+      this.ctx.storage.transactionSync(() => {
+        sql.exec("DELETE FROM interval WHERE start_wall_ms >= ? AND start_wall_ms < ?", window.startMs, window.endMs);
+        sql.exec("DELETE FROM interval_run WHERE start_ms >= ? AND start_ms < ?", window.startMs, window.endMs);
+        for (const run of runs) {
+          sql.exec("INSERT INTO interval_run (device_id, app_key, start_ms, end_ms, input_ms) VALUES (?, ?, ?, ?, ?)", run.deviceId, run.appKey, run.startMs, run.endMs, run.inputMs);
+        }
+      });
+    }
   }
 
   private rebuildDay(day: string, timeZone: string, now: number): void {

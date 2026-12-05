@@ -134,3 +134,35 @@ export function creditDay(rows: RawInterval[], dayStart: number, dayEnd: number)
 
   return { creditedMs, unattributedMs, apps, devices, deviceApps, segments };
 }
+
+/** Pieces of one computer and one app that touch or overlap, joined, with the latest input time. */
+export function joinRuns(rows: RawInterval[]): RawInterval[] {
+  const sorted = [...rows].sort(
+    (a, b) => a.deviceId.localeCompare(b.deviceId) || a.appKey.localeCompare(b.appKey) || a.startMs - b.startMs || a.endMs - b.endMs,
+  );
+  const runs: RawInterval[] = [];
+  for (const row of sorted) {
+    const last = runs[runs.length - 1];
+    if (last && last.deviceId === row.deviceId && last.appKey === row.appKey && row.startMs <= last.endMs) {
+      last.endMs = Math.max(last.endMs, row.endMs);
+      last.inputMs = Math.max(last.inputMs, row.inputMs);
+    } else {
+      runs.push({ ...row });
+    }
+  }
+  return runs;
+}
+
+/**
+ * The rows to keep for one day's pieces: joined runs when the credit over their span, with every other
+ * row that overlaps it, is the same as before; otherwise the pieces unjoined.
+ */
+export function cleanDay(inDay: RawInterval[], others: RawInterval[]): RawInterval[] {
+  if (inDay.length === 0) return [];
+  const startMs = Math.min(...inDay.map((row) => row.startMs));
+  const endMs = Math.max(...inDay.map((row) => row.endMs));
+  const joined = joinRuns(inDay);
+  const before = creditDay([...inDay, ...others], startMs, endMs);
+  const after = creditDay([...joined, ...others], startMs, endMs);
+  return JSON.stringify(before) === JSON.stringify(after) ? joined : inDay.map((row) => ({ ...row }));
+}
