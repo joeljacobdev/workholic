@@ -204,7 +204,7 @@ Left:
 - [x] End to end in a headless GNOME Shell 50 against a local worker: the login dialog, signing in, the
       device listed as Linux, the "Time off" cover with "15 more minutes" and "Unlock until 08:33", the menu
       line "Time off until 08:33.", "15 more minutes" lowering the cover, a clean exit on SIGTERM.
-- [ ] Merge into `main`, delete the branch, remove the worktree.
+- [x] Merge into `main`, delete the branch, remove the worktree.
 
 ### 4. Time-off rules in the shared Swift rules: done (2026-12-01)
 - [x] `blocks_are`, 12 blocks, the "off" rules, the cover text and menu line, `?plan_kinds=off`; Part C's
