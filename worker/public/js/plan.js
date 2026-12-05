@@ -147,9 +147,14 @@ function setDraftBlocks(day, blocks) {
 /** The edited dates, soonest first. */
 const draftDates = () => [...draft.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([day, entry]) => ({ day, ...entry }));
 
-/** One row per date: the date, then its blocks, named when they mean the other kind than the switch. Pressing it opens the day editor on that date. */
+/**
+ * One row per date from today on: the date, then its blocks, named when they mean the other kind than
+ * the switch. Pressing it opens the day editor on that date. Earlier dates stay in the plan unshown:
+ * yesterday is still today on a computer whose clock is behind, and the server drops older ones on save.
+ */
 function renderDates() {
-  $("plan-dates").replaceChildren(...draftDates().map(({ day, blocks_are, blocks }) => {
+  const today = todayKey();
+  $("plan-dates").replaceChildren(...draftDates().filter(({ day }) => day >= today).map(({ day, blocks_are, blocks }) => {
     const row = el("button", "cell date-row");
     row.type = "button";
     const kind = blocks_are === blocksAre() ? "" : blocks_are === "off" ? "Time off: " : "Work: ";
