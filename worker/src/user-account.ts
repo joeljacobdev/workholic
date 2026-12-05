@@ -78,8 +78,11 @@ export type CommandResult<T> = T | { error: string; status: number; device_id?: 
 
 /** What the device reports back. "delivered" comes before it acts; "failed:<reason>" after, if acting failed. */
 const COMMAND_RESULT = /^(delivered|failed:[\w .:-]{1,120})$/;
-/** A device marks itself seen at most this often, so polling every few seconds is not a write every few seconds. */
-const SEEN_EVERY_MS = 60_000;
+/**
+ * A device marks itself seen at most this often, so its orders check each minute is not a write each minute.
+ * The Devices page calls a computer "on now" for 7 minutes after it was seen, which covers this plus a check.
+ */
+const SEEN_EVERY_MS = 5 * 60_000;
 
 export type StatsResult =
   | { error: string; status: number }
