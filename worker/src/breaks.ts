@@ -10,7 +10,7 @@ export interface BreakItem {
 
 /**
  * A pause once a hand-started session budget was reached. Sessions are no longer started by hand
- * (docs/breaks-and-sessions.md), so no client shows this. It is still accepted and stored because
+ * (docs/README.md, "Breaks and pause"), so no client shows this. It is still accepted and stored because
  * Macs up to version 12 send it, and its shape is what the overtime pause extends.
  */
 export interface SessionBreak {
