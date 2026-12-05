@@ -1148,7 +1148,10 @@ package final class AppModel {
         let rows = store.pending(limit: 200)
         if rows.isEmpty { return }
         let intervals: [[String: Any]] = rows.compactMap { row in
-            guard let marks = try? JSONSerialization.jsonObject(with: Data(row.marksJson.utf8)) else { return nil }
+            guard let all = try? JSONSerialization.jsonObject(with: Data(row.marksJson.utf8)) as? [[String: Any]] else { return nil }
+            // The server uses only a piece's latest input time, so only that mark is sent.
+            let inputMs = { (mark: [String: Any]) in (mark["input_ms"] as? NSNumber)?.int64Value ?? 0 }
+            let marks = all.max { inputMs($0) < inputMs($1) }.map { [$0] } ?? []
             return [
                 "interval_id": row.intervalId,
                 "start_wall_ms": row.startWallMs,
