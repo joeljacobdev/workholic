@@ -68,6 +68,8 @@ pieces, so two computers at once never count double.
 - **An overlap goes to the piece with the latest real input**, not to the one that started earlier and
   not to a fixed computer order: you looked back at a laptop that never went idle, so it should win
   from that moment. An exact tie goes to the larger device id.
+- Times are each computer's own clock; the server's clock is not applied yet, so a computer whose clock
+  is fast wins overlaps it should lose. Planned in `docs/plans/clock-differences.md`.
 - One computer's own overlapping pieces count once.
 - Per-computer raw time (before credit) is kept too; the day page shows it.
 - After each upload every day the new pieces touch is rebuilt from all computers' stored rows into
