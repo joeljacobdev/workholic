@@ -288,15 +288,18 @@ button.step { border: 0; padding: 0; }
 .day-editor-head { display: grid; grid-template-columns: 28px 1fr 28px 28px; align-items: center; gap: 8px; padding: 12px 12px 4px; }
 .day-editor-head input { width: 100%; min-width: 0; text-align: center; }
 .day-editor-close { margin-left: 4px; }
-.day-editor-summary { padding: 2px 12px 8px; text-align: center; }
+.day-editor-summary { padding: 2px 12px 8px; text-align: center; font-size: 13px; line-height: 18px; }
+.day-editor-summary.problem { margin: 0; font-size: 13px; }
+.day-editor-summary[hidden] { display: none; }
 .day-editor-scroll {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px 0;
   border-top: .5px solid var(--line); border-bottom: .5px solid var(--line); background: var(--page);
 }
 .day-column {
-  position: relative; height: calc(24 * 48px); margin-right: 12px; touch-action: pan-y;
+  position: relative; height: calc(24 * var(--hour, 48px)); margin-right: 12px; touch-action: none;
   user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
 }
+.day-column.near-edge { cursor: ns-resize; }
 .day-hours { position: absolute; inset: 0; pointer-events: none; }
 .day-hour { position: absolute; left: 52px; right: 0; border-top: .5px solid var(--line); }
 .day-hour span { position: absolute; right: calc(100% + 6px); top: -.7em; font-size: 11px; line-height: 1.4; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -305,32 +308,20 @@ button.step { border: 0; padding: 0; }
   position: absolute; left: 56px; right: 4px; min-height: 3px; margin: 0; padding: 2px 8px;
   display: flex; flex-direction: column; align-items: flex-start; gap: 0;
   border: 0; border-left: 3px solid var(--brand); border-radius: 6px; background: var(--brand-soft); color: var(--ink);
-  text-align: left; font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums; touch-action: pan-y;
+  text-align: left; font-size: 12px; line-height: 1.3; font-variant-numeric: tabular-nums;
 }
 .day-block.short { padding-top: 0; padding-bottom: 0; font-size: 10px; line-height: 1.15; }
 .day-block-time, .day-block-length { max-width: 100%; max-height: 100%; overflow: hidden; white-space: nowrap; pointer-events: none; }
 .day-block-length { color: var(--muted); }
-.day-block.selected { background: var(--brand); color: #fff; touch-action: none; z-index: 1; }
+.day-block.selected { background: var(--brand); color: #fff; z-index: 1; }
 .day-block.selected .day-block-length { color: rgb(255 255 255 / .8); }
-/* The top and bottom edges resize; a selected block shows a grip on each. */
-.day-edge { position: absolute; left: 0; right: 0; height: 8px; cursor: ns-resize; }
-.day-edge.top { top: 0; }
-.day-edge.bottom { bottom: 0; }
-.day-block.selected .day-edge::after {
+/* The selected block shows a grip on each edge. Any block's edges resize; the column decides by distance. */
+.day-block.selected::before, .day-block.selected::after {
   content: ""; position: absolute; right: 12px; width: 8px; height: 8px; border-radius: 50%;
   background: var(--surface); box-shadow: 0 0 0 2px var(--brand);
 }
-.day-edge.top::after { top: -4px; }
-.day-edge.bottom::after { bottom: -4px; }
-/* By touch, only a selected block has edges, each a 44 px handle. */
-@media (pointer: coarse) {
-  .day-edge { display: none; }
-  .day-block.selected .day-edge { display: block; height: 44px; }
-  .day-block.selected .day-edge.top { top: -22px; }
-  .day-block.selected .day-edge.bottom { bottom: -22px; }
-  .day-block.selected .day-edge.top::after { top: 18px; }
-  .day-block.selected .day-edge.bottom::after { bottom: 18px; }
-}
+.day-block.selected::before { top: -4px; }
+.day-block.selected::after { bottom: -4px; }
 .day-drag {
   position: absolute; right: 8px; z-index: 2; transform: translateY(calc(-100% - 3px)); pointer-events: none;
   padding: 1px 6px; border-radius: 5px; background: var(--raised); color: var(--ink); font-size: 11px; font-variant-numeric: tabular-nums;
@@ -339,7 +330,9 @@ button.step { border: 0; padding: 0; }
 .day-editor-foot { display: grid; gap: 8px; padding: 10px 12px 12px; }
 .day-editor-foot .group, .day-editor-foot .problem { margin: 0; }
 .day-editor-foot .actions { margin-top: 0; }
-.day-editor-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.day-editor-tools { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 36px; }
+.day-editor-tools[hidden] { display: none; }
+.day-editor-tools label { display: flex; align-items: center; gap: 6px; }
 
 /* Breaks: each pause is a row with its message, length, and a minus. */
 .break-items { list-style: none; margin: 0; padding: 0; }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readDayPlan } from "../src/plan.ts";
 // @ts-ignore the browser file is plain JS with no types
-import { create, move, place, resize, setExact, snap } from "../public/js/block-edit.js";
+import { create, grabAt, move, place, resize, setExact, snap } from "../public/js/block-edit.js";
 
 /**
  * Assumed shapes (the builder must match them):
@@ -245,4 +245,18 @@ test("random drags never give the server a plan it refuses", () => {
 
 test("random drags and typed times never give the server a plan it refuses", () => {
   for (let seed = 1001; seed <= 1200; seed++) run(seed, true);
+});
+
+test("a press near a block's edge takes that edge, inside or just outside the block", () => {
+  assert.deepEqual(grabAt([[540, 720]], 730, 20), { index: 0, edge: "end" }, "just below an end extends it");
+  assert.deepEqual(grabAt([[540, 720]], 525, 20), { index: 0, edge: "start" }, "just above a start");
+  assert.deepEqual(grabAt([[540, 720]], 600, 20), { index: 0, edge: null }, "inside moves");
+  assert.equal(grabAt([[540, 720]], 800, 20), null, "far away is free time");
+  const blocks: Block[] = [[540, 720], [720, 780], [900, 915]];
+  assert.deepEqual(grabAt(blocks, 715, 20), { index: 0, edge: "end" }, "inside the earlier of two touching blocks");
+  assert.deepEqual(grabAt(blocks, 725, 20), { index: 1, edge: "start" }, "inside the later of two touching blocks");
+  // A 15-minute block under a 20-minute reach still moves from its middle third.
+  assert.deepEqual(grabAt(blocks, 907, 20), { index: 2, edge: null });
+  assert.deepEqual(grabAt(blocks, 901, 20), { index: 2, edge: "start" });
+  assert.deepEqual(grabAt(blocks, 925, 20), { index: 2, edge: "end" });
 });

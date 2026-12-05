@@ -292,6 +292,7 @@
       <button type="button" id="day-editor-close" class="step day-editor-close" aria-label="Close">×</button>
     </div>
     <p id="day-editor-summary" class="day-editor-summary secondary"></p>
+    <p id="day-editor-problem" class="day-editor-summary problem" role="alert" hidden></p>
     <div id="day-editor-scroll" class="day-editor-scroll">
       <div id="day-editor-day" class="day-column" role="group">
         <div id="day-editor-hours" class="day-hours" aria-hidden="true"></div>
@@ -301,15 +302,14 @@
       </div>
     </div>
     <div class="day-editor-foot">
-      <p id="day-editor-problem" class="problem" role="alert" hidden></p>
-      <div id="day-editor-edit" class="group" hidden>
-        <div class="cell"><label class="cell-label" for="day-editor-start">Starts</label><input id="day-editor-start" type="time"></div>
-        <div class="cell"><label class="cell-label" for="day-editor-end">Ends</label><input id="day-editor-end" type="time"></div>
-        <div class="cell"><button type="button" id="day-editor-delete" class="btn destructive">Delete block</button></div>
-      </div>
-      <div class="day-editor-tools">
+      <div id="day-editor-idle" class="day-editor-tools">
         <button type="button" class="add" id="day-editor-add">Add block</button>
         <button type="button" class="link quiet" id="day-editor-remove">Remove date</button>
+      </div>
+      <div id="day-editor-edit" class="day-editor-tools" hidden>
+        <label>Starts <select id="day-editor-start"></select></label>
+        <label>Ends <select id="day-editor-end"></select></label>
+        <button type="button" id="day-editor-delete" class="link warn">Delete block</button>
       </div>
       <p id="day-editor-plan-problem" class="problem" role="alert" hidden></p>
       <div class="actions">

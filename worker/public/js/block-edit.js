@@ -42,6 +42,28 @@ function room(blocks, i) {
 /** The block a minute falls in, or null. A block's end is free time. */
 const blockAt = (blocks, minute) => blocks.find(([start, end]) => start <= minute && minute < end) ?? null;
 
+/**
+ * What a press at `minute` takes: `{ index, edge }` with edge "start" or "end" when it is within `reach`
+ * minutes of that edge, inside the block or just outside it; edge null for a move from inside; null on
+ * free time. A block shorter than twice the reach keeps its middle third for moving.
+ */
+export function grabAt(blocks, minute, reach) {
+  const index = blocks.findIndex(([start, end]) => start <= minute && minute < end);
+  if (index !== -1) {
+    const [start, end] = blocks[index];
+    const near = Math.min(reach, (end - start) / 3);
+    const edge = minute - start <= end - minute ? (minute - start <= near ? "start" : null) : (end - minute <= near ? "end" : null);
+    return { index, edge };
+  }
+  let best = null;
+  blocks.forEach(([start, end], i) => {
+    for (const [edge, distance] of [["start", start - minute], ["end", minute - end]]) {
+      if (distance >= 0 && distance <= reach && (!best || distance < best.distance)) best = { index: i, edge, distance };
+    }
+  });
+  return best && { index: best.index, edge: best.edge };
+}
+
 /** The free time around a minute that no block covers: from the last end before it to the next start. */
 function gapAt(blocks, minute) {
   let low = 0;

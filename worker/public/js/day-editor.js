@@ -2,22 +2,20 @@
 // resized and deleted on the column, or set exactly in the row under it. Nothing is stored here: each
 // change goes into the page's plan (plan.js), and the page's Save stores it.
 //
-// Mouse: drag on free time to make a block, click free time for a two-hour block, drag a block to move
-// it, drag its top or bottom edge to resize it, click it to select it.
-// Touch: a swipe always scrolls. Tap free time for a two-hour block, tap a block to select it; a
-// selected block moves and resizes by its handles. Hold free time, then drag, to make a block.
+// The whole day fits the column, so mouse and touch work the same: drag free time to make a block, tap
+// free time for a two-hour block, drag a block to move it, drag near its top or bottom (inside or just
+// outside it) to resize it, tap it to select it and tap it again to let it go.
 import { $, el, formatDuration, minuteOfDay, onSignOut, shiftDay } from "./core.js";
-import { MAX_BLOCKS, DAY_MINUTES, blockText, create, endText, hhmm, minutes, move, place, plannedMs, resize, setExact } from "./block-edit.js";
+import { MAX_BLOCKS, DAY_MINUTES, STEP, blockText, create, endText, grabAt, hhmm, move, place, plannedMs, resize, setExact } from "./block-edit.js";
 
-const HOUR_PX = 48;
-/** How far a press moves before it is a drag (mouse) or a swipe (touch). */
+/** Below this the column stops shrinking and scrolls instead, as on a phone turned on its side. */
+const MIN_HOUR_PX = 16;
+/** How near an edge a press resizes it rather than drawing or moving. */
+const EDGE_PX = { mouse: 12, touch: 22 };
+/** How far a press moves before it is a drag. */
 const DRAG_PX = 4;
-const SWIPE_PX = 8;
-const HOLD_MS = 400;
-/** A drag this close to the top or bottom of the column scrolls it. */
+/** A drag this close to the top or bottom of a scrolling column scrolls it. */
 const SCROLL_EDGE_PX = 40;
-/** Where the column opens on a day without blocks. */
-const OPEN_AT = 8 * 60;
 /** "Add block": an hour after the last block, otherwise 09:00 (as the old block rows did). */
 const FIRST_START = 9 * 60;
 /** At this width the editor sits beside the settings; below it, over them. */
@@ -28,10 +26,11 @@ let host = null;
 let day = null;
 /** The index of the selected block, or null. */
 let selected = null;
-/** The press under way: a click, a tap, a drag, or a swipe. */
+/** The press under way: a click, a tap or a drag. */
 let press = null;
 /** One element per block, reused so a drag never loses the element under the finger. */
 const shown = [];
+let hourPx = 48;
 
 onSignOut(() => closeDayEditor());
 
@@ -48,28 +47,54 @@ function lengthWords(total) {
 /** The minute under a point on the screen, within the day. */
 function minuteAt(clientY) {
   const top = $("day-editor-day").getBoundingClientRect().top;
-  return Math.min(Math.max(Math.round(((clientY - top) / HOUR_PX) * 60), 0), DAY_MINUTES);
+  return Math.min(Math.max(Math.round(((clientY - top) / hourPx) * 60), 0), DAY_MINUTES);
 }
 
-const px = (minute) => `${(minute / 60) * HOUR_PX}px`;
+const px = (minute) => `${(minute / 60) * hourPx}px`;
 
+/** A refusal takes the day's total line, so the column never changes size under a drag. */
 function say(message) {
   $("day-editor-problem").textContent = message;
   $("day-editor-problem").hidden = !message;
+  $("day-editor-summary").hidden = Boolean(message);
 }
 
 // ---- Drawing ----
 
+/** The hour height that fits the whole day in the column's box. */
+function fit() {
+  const box = $("day-editor-scroll");
+  const style = getComputedStyle(box);
+  const room = box.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  hourPx = Math.max(MIN_HOUR_PX, room / 24);
+  $("day-editor-day").style.setProperty("--hour", `${hourPx}px`);
+  for (const line of $("day-editor-hours").children) line.style.top = px(Number(line.dataset.hour) * 60);
+}
+
+/** The times every step through the day, plus `value` when it is off the steps. */
+function timeOptions(select, from, to, value) {
+  const minutes = [];
+  for (let minute = from; minute <= to; minute += STEP) minutes.push(minute);
+  if (!minutes.includes(value)) minutes.push(value);
+  minutes.sort((a, b) => a - b);
+  const key = minutes.join();
+  if (select.dataset.options !== key) {
+    select.replaceChildren(...minutes.map((minute) => {
+      const option = el("option", "", endText(minute));
+      option.value = String(minute);
+      return option;
+    }));
+    select.dataset.options = key;
+  }
+  select.value = String(value);
+}
+
 function blockNode() {
   const node = el("button", "day-block");
   node.type = "button";
-  const top = el("span", "day-edge top");
-  top.dataset.edge = "start";
-  const bottom = el("span", "day-edge bottom");
-  bottom.dataset.edge = "end";
   const time = el("span", "day-block-time");
   const length = el("span", "day-block-length");
-  node.append(top, time, length, bottom);
+  node.append(time, length);
   return { node, time, length };
 }
 
@@ -94,14 +119,14 @@ function render() {
   while (shown.length > list.length) shown.pop().node.remove();
   list.forEach(([start, end], index) => {
     const { node, time, length } = shown[index];
+    const tall = ((end - start) / 60) * hourPx;
     node.dataset.index = String(index);
     node.style.top = px(start);
     node.style.height = px(end - start);
     time.textContent = blockText([start, end]);
     length.textContent = formatDuration((end - start) * 60_000);
-    // The length shows when the block has room for a second line.
-    length.hidden = end - start < 45;
-    node.classList.toggle("short", end - start < 30);
+    length.hidden = tall < 34;
+    node.classList.toggle("short", tall < 20);
     node.classList.toggle("selected", index === selected);
     node.setAttribute("aria-label", `${hhmm(start)} to ${endText(end)}, ${lengthWords(end - start)}`);
     node.setAttribute("aria-pressed", String(index === selected));
@@ -114,23 +139,19 @@ function render() {
 
   // The drag's times, beside the block being dragged.
   const tag = $("day-editor-drag");
-  const dragged = press?.kind && press.kind !== "swipe" && selected !== null ? list[selected] : null;
+  const dragged = press?.kind && selected !== null ? list[selected] : null;
   tag.hidden = !dragged;
   if (dragged) {
     tag.textContent = blockText(dragged);
     tag.style.top = px(dragged[0]);
   }
 
-  const edit = $("day-editor-edit");
-  edit.hidden = selected === null;
+  $("day-editor-edit").hidden = selected === null;
+  $("day-editor-idle").hidden = selected !== null;
   if (selected !== null) {
-    // A field being typed in keeps what is typed, unless another block is now selected.
     const [start, end] = list[selected];
-    const which = `${day} ${selected}`;
-    for (const [id, value] of [["day-editor-start", hhmm(start)], ["day-editor-end", hhmm(end % DAY_MINUTES)]]) {
-      if (document.activeElement !== $(id) || $(id).dataset.block !== which) $(id).value = value;
-      $(id).dataset.block = which;
-    }
+    timeOptions($("day-editor-start"), 0, DAY_MINUTES - STEP, start);
+    timeOptions($("day-editor-end"), STEP, DAY_MINUTES, end);
   }
   $("day-editor-add").disabled = list.length >= MAX_BLOCKS;
   $("day-editor-remove").hidden = list.length === 0;
@@ -138,8 +159,7 @@ function render() {
 
 function scrollToStart() {
   const list = blocks();
-  const first = list.length ? list[0][0] : OPEN_AT;
-  $("day-editor-scroll").scrollTop = Math.max(0, (first / 60) * HOUR_PX - 24);
+  $("day-editor-scroll").scrollTop = list.length ? Math.max(0, (list[0][0] / 60) * hourPx - 24) : 0;
 }
 
 // ---- Changes ----
@@ -185,52 +205,45 @@ function deleteSelected() {
   $("day-editor-day").focus();
 }
 
-/** The exact times typed in the edit row. */
-function typed() {
+/** The times picked in the edit row. */
+function picked() {
   if (selected === null) return;
-  const start = minutes($("day-editor-start").value, false);
-  const end = minutes($("day-editor-end").value, true);
-  if (start === null || end === null) return say("Enter both times.");
+  const start = Number($("day-editor-start").value);
+  const end = Number($("day-editor-end").value);
   const next = apply(setExact(blocks(), selected, start, end));
-  if (!next) return;
-  selected = next.findIndex(([s, e]) => s === start && e === end);
+  if (next) selected = next.findIndex(([s, e]) => s === start && e === end);
   render();
 }
 
 // ---- Pointer ----
 
+/** What a press at this point takes: a block's edge, a block to move, or free time. */
+function grabbed(clientY, touch) {
+  const reach = ((touch ? EDGE_PX.touch : EDGE_PX.mouse) / hourPx) * 60;
+  return grabAt(blocks(), ((clientY - $("day-editor-day").getBoundingClientRect().top) / hourPx) * 60, reach);
+}
+
 function onDown(event) {
   if (press || event.button !== 0) return;
-  const target = event.target;
-  const node = target.closest(".day-block");
-  const touch = event.pointerType === "touch";
-  const index = node ? Number(node.dataset.index) : null;
   const list = blocks();
+  const grab = grabbed(event.clientY, event.pointerType === "touch");
   const minute = minuteAt(event.clientY);
+  const index = grab?.index ?? null;
   press = {
-    id: event.pointerId, touch, x: event.clientX, y: event.clientY, lastY: event.clientY,
-    origin: list, index, edge: node ? target.closest(".day-edge")?.dataset.edge ?? null : null,
-    anchor: minute, grab: index === null ? 0 : minute - list[index][0], kind: null, timer: 0, frame: 0,
+    id: event.pointerId, x: event.clientX, y: event.clientY, lastY: event.clientY,
+    origin: list, index, edge: grab?.edge ?? null,
+    anchor: minute, grab: index === null ? 0 : minute - list[index][0], kind: null, frame: 0,
   };
-  // On touch only a selected block drags; any other press may still turn into a scroll.
-  if (touch && index === null) press.timer = setTimeout(holdToCreate, HOLD_MS);
   $("day-editor-day").setPointerCapture(event.pointerId);
 }
 
-function holdToCreate() {
-  if (!press || press.kind !== null) return;
-  navigator.vibrate?.(10);
-  begin("create");
-}
-
 function begin(kind) {
-  clearTimeout(press.timer);
   press.kind = kind;
-  if (kind === "swipe") return;
   if (press.index !== null) selected = press.index;
   drag();
+  // Only a column taller than its box scrolls; then a drag near its top or bottom scrolls it.
   const scroll = () => {
-    if (!press || press.kind === "swipe") return;
+    if (!press) return;
     const box = $("day-editor-scroll").getBoundingClientRect();
     const over = press.lastY < box.top + SCROLL_EDGE_PX ? press.lastY - (box.top + SCROLL_EDGE_PX)
       : press.lastY > box.bottom - SCROLL_EDGE_PX ? press.lastY - (box.bottom - SCROLL_EDGE_PX) : 0;
@@ -257,25 +270,21 @@ function drag() {
 }
 
 function onMove(event) {
-  if (!press || event.pointerId !== press.id) return;
-  press.lastY = event.clientY;
-  if (press.kind === null) {
-    const far = Math.hypot(event.clientX - press.x, event.clientY - press.y);
-    if (press.touch) {
-      if (far <= SWIPE_PX) return;
-      if (press.index !== null && press.index === selected) begin(press.edge ? "resize" : "move");
-      else begin("swipe");
-    } else {
-      if (far <= DRAG_PX) return;
-      begin(press.index === null ? "create" : press.edge ? "resize" : "move");
-    }
+  if (!press) {
+    if (event.pointerType === "mouse") $("day-editor-day").classList.toggle("near-edge", Boolean(grabbed(event.clientY, false)?.edge));
     return;
   }
-  if (press.kind !== "swipe") drag();
+  if (event.pointerId !== press.id) return;
+  press.lastY = event.clientY;
+  if (press.kind === null) {
+    if (Math.hypot(event.clientX - press.x, event.clientY - press.y) <= DRAG_PX) return;
+    begin(press.index === null ? "create" : press.edge ? "resize" : "move");
+    return;
+  }
+  drag();
 }
 
 function finish() {
-  clearTimeout(press.timer);
   cancelAnimationFrame(press.frame);
   press = null;
 }
@@ -285,8 +294,8 @@ function onUp(event) {
   const { kind, index, origin, anchor } = press;
   finish();
   if (kind === null) {
-    // A click or a tap: select the block, or put a two-hour block on free time.
-    if (index !== null) return select(index);
+    // A click or a tap: select the block, let go of it, or put a two-hour block on free time.
+    if (index !== null) return select(index === selected ? null : index);
     const next = apply(place(origin, anchor));
     if (next) select(newIndex(origin, next));
     return;
@@ -294,16 +303,10 @@ function onUp(event) {
   render();
 }
 
-/** The browser took the press for a scroll. Whatever was dragged so far stays. */
 function onCancel(event) {
   if (!press || event.pointerId !== press.id) return;
   finish();
   render();
-}
-
-/** Once a touch is dragging a block, the page does not scroll under it. */
-function onTouchMove(event) {
-  if (press?.touch && press.kind && press.kind !== "swipe" && event.cancelable) event.preventDefault();
 }
 
 // ---- Opening and closing ----
@@ -321,6 +324,7 @@ export function openDayEditor(key) {
   selected = null;
   say("");
   if (!$("day-editor").open) show();
+  fit();
   render();
   scrollToStart();
 }
@@ -336,7 +340,7 @@ export function closeDayEditor() {
 
 /** Draws the editor again from the plan, after anything changed it. */
 export function refreshDayEditor() {
-  if (press?.kind && press.kind !== "swipe") return;
+  if (press?.kind) return;
   render();
 }
 
@@ -347,7 +351,7 @@ export function initDayEditor(options) {
   const hours = $("day-editor-hours");
   for (let hour = 0; hour <= 24; hour++) {
     const line = el("div", "day-hour");
-    line.style.top = px(hour * 60);
+    line.dataset.hour = String(hour);
     line.append(el("span", "", `${String(hour).padStart(2, "0")}:00`));
     hours.append(line);
   }
@@ -355,7 +359,7 @@ export function initDayEditor(options) {
   column.addEventListener("pointermove", onMove);
   column.addEventListener("pointerup", onUp);
   column.addEventListener("pointercancel", onCancel);
-  column.addEventListener("touchmove", onTouchMove, { passive: false });
+  column.addEventListener("pointerleave", () => column.classList.remove("near-edge"));
   column.addEventListener("contextmenu", (event) => event.preventDefault());
   // Keyboard: Enter selects a block and goes to its times; Delete or Backspace deletes it.
   column.addEventListener("click", (event) => {
@@ -371,11 +375,8 @@ export function initDayEditor(options) {
     selected = Number(node.dataset.index);
     deleteSelected();
   });
-  for (const id of ["day-editor-start", "day-editor-end"]) {
-    $(id).addEventListener("change", typed);
-    // Leaving a refused time shows the block's times again; the line above still says why.
-    $(id).addEventListener("blur", render);
-  }
+  $("day-editor-start").addEventListener("change", picked);
+  $("day-editor-end").addEventListener("change", picked);
   $("day-editor-delete").addEventListener("click", deleteSelected);
   $("day-editor-add").addEventListener("click", addBlock);
   $("day-editor-remove").addEventListener("click", () => {
@@ -400,15 +401,20 @@ export function initDayEditor(options) {
     if (press) finish();
     selected = null;
   });
+  // The window, or the rows under the column (a problem line, Discard), changing its room.
+  new ResizeObserver(() => {
+    if (!dialog.open || press?.kind) return;
+    fit();
+    render();
+  }).observe($("day-editor-scroll"));
   // The window crossing the wide width while open: the editor moves beside or over the page.
   WIDE.addEventListener("change", () => {
     if (!dialog.open) return;
-    const top = $("day-editor-scroll").scrollTop;
     const keep = selected;
     dialog.close();
     show();
     selected = keep;
+    fit();
     render();
-    $("day-editor-scroll").scrollTop = top;
   });
 }
