@@ -40,7 +40,11 @@ should do daily cleanup to reduce the blocks so that storage and query is reduce
 
 ## What changes for the owner
 Nothing on screen. Totals, the day's timeline, per-app and per-computer times are the same, by the check in
-part 3. Stored: per day about a third of the rows, and no input lists.
+part 3. Stored: no input lists (about 80% of the bytes), and somewhat fewer rows.
+
+Dry run on this computer's real pieces: 114 pieces → 95 rows, 26 → 25; every day's result the same. Most
+pieces end at a switch to another app (75 of 139 boundaries), and only touching pieces of the same app
+join, so rows drop by about a sixth, not a third.
 
 ## Lost on purpose (the owner asked for the cleanup)
 For days before yesterday: each piece's id, upload batch, app display name, clock offset and boot id, and the
