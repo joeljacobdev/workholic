@@ -437,6 +437,7 @@ async function pendingCommands(request: Request, env: Env, deviceId: string, url
       now: Date.now(),
       planAtMs: url.searchParams.has("plan_at") && Number.isFinite(planAt) ? planAt : null,
       planKindsOff: url.searchParams.get("plan_kinds") === "off",
+      planDateShutdowns: url.searchParams.get("plan_dates") === "shutdown",
     }),
   );
 }

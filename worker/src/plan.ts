@@ -17,13 +17,16 @@ export type Block = [number, number];
 export type BlocksAre = "off" | "work";
 
 /**
- * One chosen date, what its blocks mean, and its blocks. A date without blocks is not entered. Each date
- * keeps its own meaning, so flipping the plan's switch changes no date already saved.
+ * One chosen date, what its blocks mean, its blocks, and when every computer shuts down that day. A
+ * date with neither blocks nor a shutdown is not entered. Each date keeps its own meaning, so flipping
+ * the plan's switch changes no date already saved.
  */
 export interface DatedBlocks {
   day: string;
   blocks_are: BlocksAre;
   blocks: Block[];
+  /** Minutes past midnight. On this date it replaces each computer's own shutdown, which keeps only its script. Absent when none. */
+  shutdown_at?: number;
 }
 
 /** How and when a Mac shuts down: the plan's own, or one Mac's entry under `each`. */
@@ -112,19 +115,28 @@ function readBlocks(value: unknown): Block[] | null {
   return blocks;
 }
 
-/** The chosen dates: soonest first, no date twice, each saying what its blocks mean, each with at least one block, at most MAX_DATES. */
+/**
+ * The chosen dates: soonest first, no date twice, each saying what its blocks mean, each with at least
+ * one block or a shutdown, at most MAX_DATES.
+ */
 function readDates(value: unknown): DatedBlocks[] | null {
   if (!Array.isArray(value) || value.length > MAX_DATES) return null;
   const dates: DatedBlocks[] = [];
   let previous = "";
   for (const entry of value) {
     if (entry === null || typeof entry !== "object" || Array.isArray(entry)) return null;
-    const { day, blocks_are: kind, blocks: raw } = entry as Record<string, unknown>;
+    const { day, blocks_are: kind, blocks: raw, shutdown_at: at } = entry as Record<string, unknown>;
     if (typeof day !== "string" || !DAY.test(day) || day <= previous) return null;
     if (kind !== "off" && kind !== "work") return null;
     const blocks = readBlocks(raw);
-    if (!blocks || blocks.length === 0) return null;
-    dates.push({ day, blocks_are: kind, blocks });
+    if (!blocks) return null;
+    const date: DatedBlocks = { day, blocks_are: kind, blocks };
+    if (at !== undefined && at !== null) {
+      if (!isMinute(at, DAY_MINUTES - 1)) return null;
+      date.shutdown_at = at;
+    }
+    if (blocks.length === 0 && date.shutdown_at === undefined) return null;
+    dates.push(date);
     previous = day;
   }
   return dates;
@@ -216,6 +228,14 @@ function flipDates(dates: { day: string; blocks: Block[] }[], kind: BlocksAre): 
   return dates.map(({ day, blocks }) => ({ day, blocks_are: kind, blocks: gapsOf(blocks) })).filter((entry) => entry.blocks.length > 0);
 }
 
+/**
+ * The plan as computers before dated shutdowns read it: a date that has only a shutdown left out, as
+ * they refuse a date without blocks, and with it the whole plan. They ignore `shutdown_at`.
+ */
+export function planWithoutShutdownDates(plan: DayPlan): DayPlan {
+  return { ...plan, dates: plan.dates.filter((entry) => entry.blocks.length > 0) };
+}
+
 /** A date as Macs before time off read it: work blocks only, no `blocks_are`. */
 export interface OldMacDate {
   day: string;
@@ -261,6 +281,8 @@ function clock(minute: number): string {
 export function legacyShutdown(plan: DayPlan, day: string, deviceId?: string): ShutdownSchedule | null {
   const own = shutdownFor(plan, deviceId);
   const command = own.command;
+  const dated = plan.dates.find((entry) => entry.day === day)?.shutdown_at;
+  if (dated !== undefined) return { when: "time", after: clock(dated), delay_minutes: 0, command };
   switch (own.shutdown) {
     case "time":
       return { when: "time", after: clock(own.at ?? 0), delay_minutes: 0, command };

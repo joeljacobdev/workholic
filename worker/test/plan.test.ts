@@ -453,3 +453,31 @@ test("in time off every day follows the limit, even a date with blocks", () => {
   const timed = readDayPlan({ ...dated, blocks_are: "off", dates: offDates, shutdown: "time", at: 1290 });
   assert.deepEqual(legacy(timed, PLAN_DAY), { when: "time", after: "21:30", delay_minutes: 0, command: null }, "a set time is still a set time");
 });
+
+test("a date can say when every computer shuts down that day, with or without blocks", () => {
+  const macA = "00000000-0000-4000-8000-00000000000a";
+  const macB = "00000000-0000-4000-8000-00000000000b";
+  const plan = readDayPlan({
+    dates: [
+      { day: "2026-12-11", blocks_are: "off", blocks: [], shutdown_at: 1320 },
+      { day: "2026-12-12", blocks_are: "off", blocks: [[600, 660]], shutdown_at: 0 },
+      { day: "2026-12-13", blocks_are: "off", blocks: [[600, 660]], shutdown_at: null },
+    ],
+    scope: "each",
+    each: { [macA]: { shutdown: "plan_end", delay_minutes: 10, command: "cal" } },
+  });
+  if (plan === "invalid") return assert.fail();
+  assert.deepEqual(plan.dates.map((date) => date.shutdown_at), [1320, 0, undefined], "none is left out, not stored as null");
+  assert.equal("shutdown_at" in plan.dates[2], false);
+  const date = (extra: object) => readDayPlan({ dates: [{ day: "2026-12-11", blocks_are: "off", blocks: [], ...extra }] });
+  assert.equal(date({}), "invalid", "a date with neither blocks nor a shutdown");
+  for (const at of [1440, -1, 12.5, "22:00"]) assert.equal(date({ shutdown_at: at }), "invalid", JSON.stringify(at));
+
+  // On that date it replaces each computer's own shutdown and keeps its script; computers with none shut down too.
+  assert.deepEqual(legacyShutdown(plan, "2026-12-11", macA), { when: "time", after: "22:00", delay_minutes: 0, command: "cal" });
+  assert.deepEqual(legacyShutdown(plan, "2026-12-11", macB), { when: "time", after: "22:00", delay_minutes: 0, command: null });
+  assert.deepEqual(legacyShutdown(plan, "2026-12-13", macA), { when: "limit", after: null, delay_minutes: 10, command: "cal" });
+
+  // Computers before dated shutdowns refuse a date without blocks, so it is left out for them.
+  assert.deepEqual(planModule.planWithoutShutdownDates(plan).dates.map((entry) => entry.day), ["2026-12-12", "2026-12-13"]);
+});

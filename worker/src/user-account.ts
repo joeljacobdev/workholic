@@ -5,7 +5,7 @@ import { dayKey, dayWindow, daysTouched } from "./day";
 import { restartIfOlder, type CodeVersion } from "./fresh";
 import { cleanDay, creditDay, type DayCredit, type RawInterval } from "./merge";
 import { base64url, sha256Hex } from "./password";
-import { DEFAULT_PLAN, MAX_DATES, legacyShutdown, migrateDayPlan, needsMigration, planForOldMacs, readDayPlan, readDeviceIds, withoutPastDates, type DayPlan, type ShutdownSchedule } from "./plan";
+import { DEFAULT_PLAN, MAX_DATES, legacyShutdown, migrateDayPlan, needsMigration, planForOldMacs, planWithoutShutdownDates, readDayPlan, readDeviceIds, withoutPastDates, type DayPlan, type ShutdownSchedule } from "./plan";
 import { askShutdowns, isComputer, latestShutdown, latestShutdowns, refuseTargets, withdrawShutdown, type ShutdownState } from "./shutdown";
 
 export type { ShutdownState };
@@ -614,7 +614,7 @@ export class UserAccount extends DurableObject<Env> {
    * `planAtMs`, the version the Mac already has. `shutdown_schedule` is the plan's shutdown for today,
    * in the shape Macs before the plan read.
    */
-  async pendingCommands(input: { deviceToken: string; pathDeviceId: string; now: number; planAtMs: number | null; planKindsOff: boolean }): Promise<CommandResult<{
+  async pendingCommands(input: { deviceToken: string; pathDeviceId: string; now: number; planAtMs: number | null; planKindsOff: boolean; planDateShutdowns: boolean }): Promise<CommandResult<{
     commands: Array<{ command_id: string; kind: string; requested_at_ms: number }>;
     shutdown_schedule: ShutdownSchedule | null;
     day_plan_updated_at_ms: number;
@@ -642,7 +642,9 @@ export class UserAccount extends DurableObject<Env> {
       commands,
       shutdown_schedule: legacyShutdown(plan.plan, today, device.deviceId),
       day_plan_updated_at_ms: plan.updatedAtMs,
-      ...(input.planAtMs === plan.updatedAtMs ? {} : { day_plan: input.planKindsOff ? plan.plan : planForOldMacs(plan.plan) }),
+      ...(input.planAtMs === plan.updatedAtMs ? {} : {
+        day_plan: !input.planKindsOff ? planForOldMacs(plan.plan) : input.planDateShutdowns ? plan.plan : planWithoutShutdownDates(plan.plan),
+      }),
       settings: {
         idle_threshold_ms: this.requireUser().idle_threshold_ms,
         limit_ms: this.ceilingMs(input.now),

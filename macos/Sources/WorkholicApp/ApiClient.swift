@@ -242,6 +242,8 @@ struct ApiClient {
         var url = baseURL.appending(path: "/v1/devices/\(deviceId)/commands")
         // This build reads time-off blocks; without this the server sends them as blocks of work.
         url.append(queryItems: [URLQueryItem(name: "plan_kinds", value: "off")])
+        // It also reads a date's own shutdown time; without this the server leaves out dates that have only that.
+        url.append(queryItems: [URLQueryItem(name: "plan_dates", value: "shutdown")])
         if let planAt { url.append(queryItems: [URLQueryItem(name: "plan_at", value: String(planAt))]) }
         var request = URLRequest(url: url)
         request.setValue("Bearer \(deviceToken)", forHTTPHeaderField: "Authorization")

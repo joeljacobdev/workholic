@@ -97,6 +97,26 @@ final class AccountPlanTests: XCTestCase {
         XCTAssertFalse(validAccountPlan(bad))
     }
 
+    func testADateCanSayWhenEveryComputerShutsDown() {
+        let macA = "8b6c1c0e-3a1a-4e0a-9f1a-0c2b7a6d5e11"
+        let json = #"{"dates":[{"day":"2026-10-26","blocks_are":"off","blocks":[],"shutdown_at":1320},{"day":"2026-10-27","blocks_are":"off","blocks":[[600,660]]}],"shutdown":"off","scope":"each","each":{"\#(macA)":{"shutdown":"plan_end","delay_minutes":10,"command":"cal"}}}"#
+        guard let plan = decode(json) else { return XCTFail("a date with only a shutdown decodes") }
+        XCTAssertTrue(validAccountPlan(plan), "a date may hold only a shutdown")
+        let today = planDay(plan, day: "2026-10-26")
+        XCTAssertEqual(today.shutdownAt, 1320)
+        XCTAssertTrue(today.blocks.isEmpty)
+        XCTAssertEqual(planShutdownRule(plan, today: today, deviceId: macA), ShutdownRule(when: .time, after: "22:00", command: "cal"),
+                       "it replaces this computer's own shutdown that day, keeping its script")
+        XCTAssertEqual(planShutdownRule(plan, today: today, deviceId: nil), ShutdownRule(when: .time, after: "22:00"),
+                       "a computer with no shutdown of its own shuts down too")
+        XCTAssertEqual(planShutdownRule(plan, today: planDay(plan, day: "2026-10-27"), deviceId: macA), ShutdownRule(when: .limit, delayMinutes: 10, command: "cal"),
+                       "another date follows the usual shutdown")
+
+        var bad = plan
+        bad.dates[0].shutdownAt = 1440
+        XCTAssertFalse(validAccountPlan(bad), "the last minute is 23:59")
+    }
+
     func testCoversOutsideTheBlocksOnly() {
         XCTAssertTrue(plannerCovers(planner, today: work(workday), minute: 480), "before the first block")
         XCTAssertFalse(plannerCovers(planner, today: work(workday), minute: 540), "a block starts on its minute")

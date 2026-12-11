@@ -26,6 +26,8 @@ let host = null;
 let day = null;
 /** The index of the selected block, or null. */
 let selected = null;
+/** The date's shutdown line is selected; never with a block. */
+let shutdownSelected = false;
 /** The press under way: a click, a tap or a drag. */
 let press = null;
 /** One element per block, reused so a drag never loses the element under the finger. */
@@ -35,6 +37,10 @@ let hourPx = 48;
 onSignOut(() => closeDayEditor());
 
 const blocks = () => host.blocksOn(day);
+const shutdownAt = () => host.shutdownOn(day);
+/** A new shutdown: when the last block ends, or 22:00 (the plan's own default time) on a date without blocks. */
+const SHUTDOWN_DEFAULT = 22 * 60;
+const LAST_MINUTE = DAY_MINUTES - 1;
 
 /** "3 hours", "1 hour 30 minutes", for screen readers. */
 function lengthWords(total) {
@@ -106,9 +112,24 @@ function render() {
   $("day-editor-date").value = day;
   $("day-editor-day").setAttribute("aria-label", `Blocks on ${label}`);
   const off = host.blocksAreOff(day);
-  $("day-editor-summary").textContent = list.length
-    ? `${formatDuration(plannedMs(list))} ${off ? "time off" : "planned"}`
+  const at = shutdownAt();
+  const summary = list.length
+    ? `${formatDuration(plannedMs(list))} ${off ? "time off" : "planned"}.`
     : off ? "No time off. This day follows the daily limit." : "No blocks. This day follows the daily limit.";
+  $("day-editor-summary").textContent = at === null ? summary : `${summary} Every computer shuts down at ${hhmm(at)}.`;
+
+  // The shutdown line, over the blocks so it can always be grabbed.
+  const line = $("day-editor-shutdown");
+  line.hidden = at === null;
+  if (at !== null) {
+    line.style.top = px(at);
+    line.firstElementChild.textContent = `Shut down ${hhmm(at)}`;
+    line.classList.toggle("selected", shutdownSelected);
+    line.setAttribute("aria-label", `Shut down at ${hhmm(at)}`);
+    line.setAttribute("aria-pressed", String(shutdownSelected));
+  } else {
+    shutdownSelected = false;
+  }
 
   const layer = $("day-editor-blocks");
   while (shown.length < list.length) {
@@ -137,9 +158,9 @@ function render() {
   now.hidden = day !== host.todayKey();
   if (!now.hidden) now.style.top = px(minuteOfDay());
 
-  // The drag's times, beside the block being dragged.
+  // The drag's times, beside the block being dragged. The shutdown line carries its own time.
   const tag = $("day-editor-drag");
-  const dragged = press?.kind && selected !== null ? list[selected] : null;
+  const dragged = press?.kind && press.kind !== "shutdown" && selected !== null ? list[selected] : null;
   tag.hidden = !dragged;
   if (dragged) {
     tag.textContent = blockText(dragged);
@@ -147,14 +168,17 @@ function render() {
   }
 
   $("day-editor-edit").hidden = selected === null;
-  $("day-editor-idle").hidden = selected !== null;
+  $("day-editor-shutdown-edit").hidden = !shutdownSelected;
+  $("day-editor-idle").hidden = selected !== null || shutdownSelected;
   if (selected !== null) {
     const [start, end] = list[selected];
     timeOptions($("day-editor-start"), 0, DAY_MINUTES - STEP, start);
     timeOptions($("day-editor-end"), STEP, DAY_MINUTES, end);
   }
+  if (shutdownSelected) timeOptions($("day-editor-shutdown-at"), 0, LAST_MINUTE, at);
   $("day-editor-add").disabled = list.length >= MAX_BLOCKS;
-  $("day-editor-remove").hidden = list.length === 0;
+  $("day-editor-shutdown-add").hidden = at !== null;
+  $("day-editor-remove").hidden = list.length === 0 && at === null;
 }
 
 function scrollToStart() {
@@ -180,8 +204,36 @@ const newIndex = (before, after) => after.findIndex(([start, end]) => !before.so
 
 function select(index) {
   selected = index;
+  shutdownSelected = false;
   say("");
   render();
+}
+
+/** Selects the shutdown line, or lets it go, so its time and Remove show under the column. */
+function selectShutdown(on) {
+  selected = null;
+  shutdownSelected = on;
+  say("");
+  render();
+}
+
+function addShutdown() {
+  const list = blocks();
+  host.setShutdown(day, list.length ? Math.min(list[list.length - 1][1], LAST_MINUTE) : SHUTDOWN_DEFAULT);
+  selectShutdown(true);
+  $("day-editor-shutdown-at").focus();
+}
+
+function deleteShutdown() {
+  shutdownSelected = false;
+  host.setShutdown(day, null);
+  render();
+  $("day-editor-day").focus();
+}
+
+/** The line dragged to `minute`, on the step, within the day. */
+function moveShutdown(minute) {
+  host.setShutdown(day, Math.min(Math.max(Math.round(minute / STEP) * STEP, 0), LAST_MINUTE));
 }
 
 function addBlock() {
@@ -225,6 +277,11 @@ function grabbed(clientY, touch) {
 
 function onDown(event) {
   if (press || event.button !== 0) return;
+  if (event.target.closest(".day-shutdown")) {
+    press = { id: event.pointerId, x: event.clientX, y: event.clientY, lastY: event.clientY, shutdown: true, index: null, kind: null, frame: 0 };
+    $("day-editor-day").setPointerCapture(event.pointerId);
+    return;
+  }
   const list = blocks();
   const grab = grabbed(event.clientY, event.pointerType === "touch");
   const minute = minuteAt(event.clientY);
@@ -239,6 +296,10 @@ function onDown(event) {
 
 function begin(kind) {
   press.kind = kind;
+  if (kind === "shutdown") {
+    selected = null;
+    shutdownSelected = true;
+  }
   if (press.index !== null) selected = press.index;
   drag();
   // Only a column taller than its box scrolls; then a drag near its top or bottom scrolls it.
@@ -260,6 +321,11 @@ function begin(kind) {
 /** The press's change, worked out from the blocks as they were when it began. */
 function drag() {
   const minute = minuteAt(press.lastY);
+  if (press.kind === "shutdown") {
+    moveShutdown(minute);
+    render();
+    return;
+  }
   const { origin, index } = press;
   const result = press.kind === "move" ? move(origin, index, minute - press.grab)
     : press.kind === "resize" ? resize(origin, index, press.edge, minute)
@@ -278,7 +344,7 @@ function onMove(event) {
   press.lastY = event.clientY;
   if (press.kind === null) {
     if (Math.hypot(event.clientX - press.x, event.clientY - press.y) <= DRAG_PX) return;
-    begin(press.index === null ? "create" : press.edge ? "resize" : "move");
+    begin(press.shutdown ? "shutdown" : press.index === null ? "create" : press.edge ? "resize" : "move");
     return;
   }
   drag();
@@ -291,8 +357,10 @@ function finish() {
 
 function onUp(event) {
   if (!press || event.pointerId !== press.id) return;
-  const { kind, index, origin, anchor } = press;
+  const { kind, index, origin, anchor, shutdown } = press;
   finish();
+  // A tap on the shutdown line selects it, or lets it go.
+  if (kind === null && shutdown) return selectShutdown(!shutdownSelected);
   if (kind === null) {
     // A click or a tap: select the block, let go of it, or put a two-hour block on free time.
     if (index !== null) return select(index === selected ? null : index);
@@ -322,6 +390,7 @@ function show() {
 export function openDayEditor(key) {
   day = key;
   selected = null;
+  shutdownSelected = false;
   say("");
   if (!$("day-editor").open) show();
   fit();
@@ -363,12 +432,22 @@ export function initDayEditor(options) {
   column.addEventListener("contextmenu", (event) => event.preventDefault());
   // Keyboard: Enter selects a block and goes to its times; Delete or Backspace deletes it.
   column.addEventListener("click", (event) => {
+    if (event.detail === 0 && event.target.closest(".day-shutdown")) {
+      selectShutdown(true);
+      $("day-editor-shutdown-at").focus();
+      return;
+    }
     const node = event.target.closest(".day-block");
     if (!node || event.detail !== 0) return;
     select(Number(node.dataset.index));
     $("day-editor-start").focus();
   });
   column.addEventListener("keydown", (event) => {
+    if (event.target.closest(".day-shutdown") && (event.key === "Delete" || event.key === "Backspace")) {
+      event.preventDefault();
+      deleteShutdown();
+      return;
+    }
     const node = event.target.closest(".day-block");
     if (!node || (event.key !== "Delete" && event.key !== "Backspace")) return;
     event.preventDefault();
@@ -379,9 +458,17 @@ export function initDayEditor(options) {
   $("day-editor-end").addEventListener("change", picked);
   $("day-editor-delete").addEventListener("click", deleteSelected);
   $("day-editor-add").addEventListener("click", addBlock);
+  $("day-editor-shutdown-add").addEventListener("click", addShutdown);
+  $("day-editor-shutdown-delete").addEventListener("click", deleteShutdown);
+  $("day-editor-shutdown-at").addEventListener("change", () => {
+    host.setShutdown(day, Number($("day-editor-shutdown-at").value));
+    render();
+  });
   $("day-editor-remove").addEventListener("click", () => {
     selected = null;
+    shutdownSelected = false;
     say("");
+    host.setShutdown(day, null);
     host.setBlocks(day, []);
   });
   $("day-editor-prev").addEventListener("click", () => goTo(shiftDay(day, -1)));
@@ -400,6 +487,7 @@ export function initDayEditor(options) {
     document.body.classList.remove("day-open");
     if (press) finish();
     selected = null;
+    shutdownSelected = false;
   });
   // The window, or the rows under the column (a problem line, Discard), changing its room.
   new ResizeObserver(() => {

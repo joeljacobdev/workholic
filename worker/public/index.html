@@ -303,12 +303,18 @@
         <div id="day-editor-now" class="day-now" aria-hidden="true" hidden></div>
         <div id="day-editor-blocks"></div>
         <div id="day-editor-drag" class="day-drag" aria-hidden="true" hidden></div>
+        <button type="button" id="day-editor-shutdown" class="day-shutdown" hidden><span></span></button>
       </div>
     </div>
     <div class="day-editor-foot">
       <div id="day-editor-idle" class="day-editor-tools">
         <button type="button" class="add" id="day-editor-add">Add block</button>
+        <button type="button" class="add" id="day-editor-shutdown-add">Add shutdown</button>
         <button type="button" class="link quiet" id="day-editor-remove">Remove date</button>
+      </div>
+      <div id="day-editor-shutdown-edit" class="day-editor-tools" hidden>
+        <label>Shut down at <select id="day-editor-shutdown-at"></select></label>
+        <button type="button" id="day-editor-shutdown-delete" class="link warn">Remove shutdown</button>
       </div>
       <div id="day-editor-edit" class="day-editor-tools" hidden>
         <label>Starts <select id="day-editor-start"></select></label>

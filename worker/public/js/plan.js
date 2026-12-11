@@ -108,8 +108,13 @@ function shutdownOf(plan, deviceId) {
   return plan.each[deviceId] ?? OFF;
 }
 
-/** When the plan shuts a computer down today, as a minute, or null (after the limit, which is no fixed minute). */
-function shutdownMinute(plan, key, deviceId) {
+/**
+ * When the plan shuts a computer down today, as a minute, or null (after the limit, which is no fixed
+ * minute). A date's own shutdown comes first, for every computer, unless `ownOnly`.
+ */
+function shutdownMinute(plan, key, deviceId, ownOnly = false) {
+  const dated = plan.dates.find((entry) => entry.day === key)?.shutdown_at;
+  if (dated !== undefined && !ownOnly) return dated;
   const own = shutdownOf(plan, deviceId);
   if (own.shutdown === "time") return own.at;
   if (own.shutdown !== "plan_end") return null;
@@ -135,14 +140,20 @@ function coversNow(plan, key) {
 
 const draftBlocks = (day) => draft.get(day)?.blocks ?? [];
 const draftKind = (day) => draft.get(day)?.blocks_are ?? blocksAre();
+/** The date's own shutdown, as a minute, or null. */
+const draftShutdown = (day) => draft.get(day)?.shutdown_at ?? null;
 /** "work" when the switch or any date has blocks of work, so lines about every day stay true. */
 const anyWork = () => (blocksAre() === "work" || [...draft.values()].some((entry) => entry.blocks_are === "work") ? "work" : "off");
 
-function setDraftBlocks(day, blocks) {
-  if (blocks.length) draft.set(day, { blocks_are: draftKind(day), blocks });
-  else draft.delete(day);
+/** A date in the server's order of fields, so the draft and the saved plan compare as text; with neither blocks nor a shutdown it is not entered. */
+function setDraftDate(day, blocks, shutdownAt) {
+  if (blocks.length === 0 && shutdownAt === null) draft.delete(day);
+  else draft.set(day, { blocks_are: draftKind(day), blocks, ...(shutdownAt === null ? {} : { shutdown_at: shutdownAt }) });
   showParts();
 }
+
+const setDraftBlocks = (day, blocks) => setDraftDate(day, blocks, draftShutdown(day));
+const setDraftShutdown = (day, at) => setDraftDate(day, draftBlocks(day), at);
 
 /** The edited dates, soonest first. */
 const draftDates = () => [...draft.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([day, entry]) => ({ day, ...entry }));
@@ -154,11 +165,12 @@ const draftDates = () => [...draft.entries()].sort(([a], [b]) => (a < b ? -1 : a
  */
 function renderDates() {
   const today = todayKey();
-  $("plan-dates").replaceChildren(...draftDates().filter(({ day }) => day >= today).map(({ day, blocks_are, blocks }) => {
+  $("plan-dates").replaceChildren(...draftDates().filter(({ day }) => day >= today).map(({ day, blocks_are, blocks, shutdown_at }) => {
     const row = el("button", "cell date-row");
     row.type = "button";
-    const kind = blocks_are === blocksAre() ? "" : blocks_are === "off" ? "Time off: " : "Work: ";
-    row.append(el("span", "cell-label", dateText(day)), el("span", "value", kind + blocks.map(blockText).join(", ")));
+    const kind = blocks.length === 0 || blocks_are === blocksAre() ? "" : blocks_are === "off" ? "Time off: " : "Work: ";
+    const parts = [kind + blocks.map(blockText).join(", "), shutdown_at === undefined ? "" : `Shut down ${hhmm(shutdown_at)}`].filter(Boolean);
+    row.append(el("span", "cell-label", dateText(day)), el("span", "value", parts.join(" · ")));
     row.addEventListener("click", () => openDayEditor(day));
     return row;
   }));
@@ -290,7 +302,9 @@ function fill() {
     $("limit-hours").value = $("limit-minutes").value = "";
   }
   draft.clear();
-  for (const { day, blocks_are, blocks } of plan.dates) draft.set(day, { blocks_are, blocks });
+  for (const { day, blocks_are, blocks, shutdown_at } of plan.dates) {
+    draft.set(day, { blocks_are, blocks, ...(shutdown_at === undefined ? {} : { shutdown_at }) });
+  }
   $("plan-blocks-off").checked = plan.blocks_are !== "work";
   $("plan-outside").value = plan.outside;
   $("plan-scope").value = plan.scope;
@@ -389,7 +403,7 @@ function setShutdownOptions(select) {
 function labelPlanEnd(plan, key, select) {
   const option = [...select.options].find((entry) => entry.value === "plan_end");
   if (!option) return;
-  const at = plan ? shutdownMinute({ ...plan, scope: "all", shutdown: "plan_end" }, key) : null;
+  const at = plan ? shutdownMinute({ ...plan, scope: "all", shutdown: "plan_end" }, key, undefined, true) : null;
   const label = WORDS[anyWork()].planEnd;
   option.textContent = at === null ? label : `${label} (${hhmm(at)})`;
 }
@@ -449,7 +463,7 @@ async function soonWarnings(plan, limitMs, key) {
   }
   for (const [at, names] of soon) {
     const verb = plan.scope === "each" && names.length === 1 ? "shuts" : "shut";
-    warnings.push(`${names.join(", ")} ${verb} down today at ${hhmm(at)}, in ${formatDuration((at - minuteOfDay()) * 60_000)}. Each warns for 60 seconds first, with Cancel.`);
+    warnings.push(`${names.join(", ")} ${verb} down today at ${hhmm(at)}, in ${formatDuration((at - minuteOfDay()) * 60_000)}. Each warns for 60 seconds first, and can be stopped then.`);
   }
   // After the limit applies on a day without blocks of work, which is every day in time off.
   const byLimit = (p, own) => own.shutdown === "plan_end" && workBlocksOn(p, key).length === 0;
@@ -536,5 +550,8 @@ export function initPlan() {
   form.addEventListener("change", showParts);
   $("date-add").addEventListener("click", addDate);
   $("plan-discard").addEventListener("click", discard);
-  initDayEditor({ blocksOn: draftBlocks, blocksAreOff: (day) => draftKind(day) === "off", setBlocks: setDraftBlocks, todayKey, dateText, discard });
+  initDayEditor({
+    blocksOn: draftBlocks, blocksAreOff: (day) => draftKind(day) === "off", setBlocks: setDraftBlocks,
+    shutdownOn: draftShutdown, setShutdown: setDraftShutdown, todayKey, dateText, discard,
+  });
 }

@@ -169,6 +169,11 @@ Rules in `WorkholicCore/ScheduledShutdown.swift`, app side in `AppModel.checkSch
 
 - One choice for every computer, or each its own: off, at a set time, or at the plan's end (past the limit
   plus a wait of 0–720 min; on a date of work, when its last block ends).
+- **A date can carry its own shutdown time** (`shutdown_at` on the date, a red line in the day editor:
+  Add shutdown, drag it, tap it for its exact time or Remove). That day every computer shuts down then,
+  with its own script, in place of its usual shutdown. A date may hold only a shutdown, no blocks.
+  Apps send `plan_dates=shutdown`; older ones do not get dates that have only a shutdown, as they
+  would refuse the whole plan.
 - An optional script name: the computer runs that script from its own commands folder (through the login shell, zsh on a Mac,
   30 s limit) and waits for the time it prints (`HH:MM` or ISO 8601 with a zone); the later time wins.
   **Only a name is stored, never code**: the account cannot send a computer something to run.

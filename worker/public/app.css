@@ -327,6 +327,16 @@ button.step { border: 0; padding: 0; }
   padding: 1px 6px; border-radius: 5px; background: var(--raised); color: var(--ink); font-size: 11px; font-variant-numeric: tabular-nums;
   box-shadow: 0 0 0 .5px var(--control-line), 0 2px 8px rgb(0 0 0 / .18);
 }
+/* The date's shutdown: a line across the day with its time, taller than it looks so a finger can drag it. */
+.day-shutdown {
+  position: absolute; left: 52px; right: 0; height: 22px; transform: translateY(-50%); z-index: 2; margin: 0; padding: 0 0 0 8px;
+  display: flex; align-items: center; border: 0; background: none; cursor: ns-resize;
+  color: var(--over); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+.day-shutdown[hidden] { display: none; }
+.day-shutdown::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 2px solid var(--over); pointer-events: none; }
+.day-shutdown span { position: relative; padding: 1px 6px; border-radius: 5px; background: var(--surface); pointer-events: none; }
+.day-shutdown.selected span { background: var(--over); color: #fff; }
 .day-editor-foot { display: grid; gap: 8px; padding: 10px 12px 12px; }
 .day-editor-foot .group, .day-editor-foot .problem { margin: 0; }
 .day-editor-foot .actions { margin-top: 0; }

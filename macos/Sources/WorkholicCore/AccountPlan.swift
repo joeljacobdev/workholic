@@ -47,22 +47,27 @@ public struct AccountPlan: Sendable, Equatable, Codable {
         }
     }
 
-    /// One chosen date, "YYYY-MM-DD", what its blocks mean, and its blocks. Each date keeps its own
-    /// meaning, so flipping the switch changes no saved date; one sent without it takes the plan's.
+    /// One chosen date, "YYYY-MM-DD", what its blocks mean, its blocks, and when every computer shuts
+    /// down that day. Each date keeps its own meaning, so flipping the switch changes no saved date;
+    /// one sent without it takes the plan's.
     public struct DatedBlocks: Sendable, Equatable, Codable {
         public var day: String
         public var blocksAre: BlocksAre?
         public var blocks: [[Int]]
+        /// Minutes past midnight. That day it replaces this computer's own shutdown, keeping its script.
+        public var shutdownAt: Int?
 
-        public init(day: String, blocksAre: BlocksAre? = nil, blocks: [[Int]]) {
+        public init(day: String, blocksAre: BlocksAre? = nil, blocks: [[Int]], shutdownAt: Int? = nil) {
             self.day = day
             self.blocksAre = blocksAre
             self.blocks = blocks
+            self.shutdownAt = shutdownAt
         }
 
         private enum CodingKeys: String, CodingKey {
             case day, blocks
             case blocksAre = "blocks_are"
+            case shutdownAt = "shutdown_at"
         }
     }
 
@@ -144,7 +149,8 @@ private func isDay(_ text: String) -> Bool {
 public func validAccountPlan(_ plan: AccountPlan) -> Bool {
     var previous = ""
     for entry in plan.dates {
-        guard isDay(entry.day), entry.day > previous, !entry.blocks.isEmpty, validBlocks(entry.blocks) else { return false }
+        guard isDay(entry.day), entry.day > previous, !entry.blocks.isEmpty || entry.shutdownAt != nil, validBlocks(entry.blocks) else { return false }
+        if let at = entry.shutdownAt, !(0..<dayMinutes).contains(at) { return false }
         previous = entry.day
     }
     guard validShutdown(plan.shutdownFor(deviceId: nil)) else { return false }
@@ -167,7 +173,7 @@ private func validShutdown(_ own: AccountPlan.MacShutdown) -> Bool {
 /// follows the daily limit.
 public func planDay(_ plan: AccountPlan, day: String) -> AccountPlan.DatedBlocks {
     let entry = plan.dates.first { $0.day == day }
-    return AccountPlan.DatedBlocks(day: day, blocksAre: entry?.blocksAre ?? plan.blocksAre, blocks: entry?.blocks ?? [])
+    return AccountPlan.DatedBlocks(day: day, blocksAre: entry?.blocksAre ?? plan.blocksAre, blocks: entry?.blocks ?? [], shutdownAt: entry?.shutdownAt)
 }
 
 extension AccountPlan.DatedBlocks {
@@ -185,11 +191,15 @@ public func minuteText(_ minute: Int) -> String {
     String(format: "%02d:%02d", minute / 60, minute % 60)
 }
 
-/// The plan's shutdown for `deviceId` on `today`, as the rule the shutdown watch keeps. "plan_end" is
+/// The plan's shutdown for `deviceId` on `today`, as the rule the shutdown watch keeps. A date's own
+/// shutdown time comes first, for every computer, with this one's script. Otherwise "plan_end" is
 /// past the limit with its wait, except on a date of work: then the last block's end (ending at
 /// midnight shuts down at 23:59). Nil when nothing is due that day.
 public func planShutdownRule(_ plan: AccountPlan, today: AccountPlan.DatedBlocks, deviceId: String? = nil) -> ShutdownRule? {
     let own = plan.shutdownFor(deviceId: deviceId)
+    if let at = today.shutdownAt {
+        return ShutdownRule(when: .time, after: minuteText(at), command: own.command)
+    }
     switch own.shutdown {
     case .off:
         return nil
