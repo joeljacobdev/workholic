@@ -206,6 +206,9 @@ Rules in `WorkholicCore/ScheduledShutdown.swift`, app side in `AppModel.checkSch
   window on the Mac (`LocalSettings.swift`): daily limit, shutdown (off, at a time, at the plan's end, with
   a script), Pause lock, Pause buttons wait, open at login, and Break settings…; nothing is stored until
   Save. The dashboard still asks for a login. Logging in fetches the account's plan, which replaces it.
+- **No account needed**: the login box offers "Use on This Mac Only" ("This Computer" on Linux), which
+  stays logged out and opens the Mac's own Settings. That choice, or Log Out, stops Linux asking to log in
+  at every launch (`usesHereOnly`); logging in clears it.
 - A computer marks itself seen at most every 5 min (`SEEN_EVERY_MS`), so the minute check is not a write
   each minute; the Devices page says "on now" within 7 min of that.
 

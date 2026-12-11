@@ -119,22 +119,29 @@ final class LinuxSystem: SystemHooks {
         _ = Programs.run(["systemctl", "--user", on ? "enable" : "disable", "workholic.service"])
     }
 
-    func askLogin(username: String, done: @escaping @MainActor (String, String) -> Void) {
+    func askLogin(username: String, done: @escaping @MainActor (String, String) -> Void, useHere: @escaping @MainActor () -> Void) {
         shell.onPressed("login") { [weak self] button, fields in
             self?.shell.hide("login")
-            guard button == "login" else { return }
-            done(fields["username"] ?? "", fields["password"] ?? "")
+            switch button {
+            case "login": done(fields["username"] ?? "", fields["password"] ?? "")
+            case "here": useHere()
+            default: break
+            }
         }
         shell.show(ShellSpec(
             id: "login",
             kind: "dialog",
             title: "Log in to Workholic",
-            lines: ["No account yet? Create the username with the CLI. Until you log in, recordings stay on this computer."],
+            lines: ["Log in to share your plan and history with your other computers, or use Workholic on this computer only: the limit, breaks, Pause and the shutdown all work here, and nothing leaves this computer. You can log in later from the menu."],
             fields: [
                 .init(id: "username", label: "Username", secret: false),
                 .init(id: "password", label: "Password", secret: true),
             ],
-            buttons: [.init(id: "cancel", label: "Cancel"), .init(id: "login", label: "Log In", default: true)]
+            buttons: [
+                .init(id: "cancel", label: "Cancel"),
+                .init(id: "here", label: "Use on This Computer Only"),
+                .init(id: "login", label: "Log In", default: true),
+            ]
         ))
     }
 

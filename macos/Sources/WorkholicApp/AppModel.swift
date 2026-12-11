@@ -230,9 +230,15 @@ package final class AppModel {
         return Double(usage.usedMs) / Double(ceiling)
     }
 
-    /// Logs in, then runs `then` once this Mac is enrolled. Cancelling skips it.
+    /// Chose to use the app on this computer alone, by the login box's button or by logging out, so
+    /// it is not asked to log in at launch. Logging in clears it.
+    package var usesHereOnly: Bool { defaults.bool(forKey: Self.usesHereOnlyKey) }
+    private static let usesHereOnlyKey = "usesHereOnly"
+
+    /// Logs in, then runs `then` once this Mac is enrolled. Cancelling skips it. Using it on this
+    /// computer alone opens its own Settings where it has them.
     package func promptLogin(then: (() -> Void)? = nil) {
-        system.askLogin(username: defaults.string(forKey: "username") ?? "") { [weak self] typed, secret in
+        system.askLogin(username: defaults.string(forKey: "username") ?? "", done: { [weak self] typed, secret in
             guard let self else { return }
             let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty, secret.count >= 8 else {
@@ -245,7 +251,14 @@ package final class AppModel {
                 await self.login(username: name, password: secret)
                 if self.signedIn { then?() }
             }
-        }
+        }, useHere: { [weak self] in
+            guard let self else { return }
+            self.defaults.set(true, forKey: Self.usesHereOnlyKey)
+            self.problem = nil
+            self.onChange?()
+            // Only where there is a Settings of its own: elsewhere Settings would ask to log in again.
+            if self.localSettings != nil { self.openWindow(tab: "settings") }
+        })
     }
 
     package func logout() {
@@ -264,6 +277,7 @@ package final class AppModel {
         accountPlan = localPlan(from: accountPlan, deviceId: deviceId)
         PlanStore.saveLocal(accountPlan)
         accountPlanAt = nil
+        defaults.set(true, forKey: Self.usesHereOnlyKey)
         // Logged out only this computer counts.
         synced = nil
         problem = nil
@@ -1195,6 +1209,7 @@ package final class AppModel {
             TokenStore.set("device", enrolled.deviceToken)
             // Logged in, the account's Settings take over from this computer's own.
             localSettings?.close()
+            defaults.removeObject(forKey: Self.usesHereOnlyKey)
             problem = nil
             await sync()
         } catch {

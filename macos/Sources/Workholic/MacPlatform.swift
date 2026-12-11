@@ -58,7 +58,7 @@ final class MacSystem: NSObject, SystemHooks {
     var openAtLoginNeedsApproval: Bool { LoginItem.needsApproval }
     func setOpenAtLogin(_ on: Bool) { LoginItem.set(on) }
 
-    func askLogin(username: String, done: @escaping @MainActor (String, String) -> Void) {
+    func askLogin(username: String, done: @escaping @MainActor (String, String) -> Void, useHere: @escaping @MainActor () -> Void) {
         let name = NSTextField(string: username)
         let password = NSSecureTextField(string: "")
         name.placeholderString = "Username"
@@ -70,13 +70,17 @@ final class MacSystem: NSObject, SystemHooks {
         }
         let alert = NSAlert()
         alert.messageText = "Log in to Workholic"
-        alert.informativeText = "No account yet? Create the username with the CLI. Until you log in, recordings stay on this Mac."
+        alert.informativeText = "Log in to share your plan and history with your other computers, or use Workholic on this Mac only: the limit, breaks, Pause and the shutdown all work here, and nothing leaves this Mac. You can log in later from the menu."
         alert.addButton(withTitle: "Log In")
+        alert.addButton(withTitle: "Use on This Mac Only")
         alert.addButton(withTitle: "Cancel")
         alert.accessoryView = box
         NSApp.activate(ignoringOtherApps: true)
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        done(name.stringValue, password.stringValue)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: done(name.stringValue, password.stringValue)
+        case .alertSecondButtonReturn: useHere()
+        default: break
+        }
     }
 
     func watchSleep(willSleep: @escaping @MainActor () -> Void, didWake: @escaping @MainActor () -> Void) {

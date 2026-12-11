@@ -212,8 +212,9 @@ package protocol SystemHooks: AnyObject {
     var openAtLogin: Bool { get }
     var openAtLoginNeedsApproval: Bool { get }
     func setOpenAtLogin(_ on: Bool)
-    /// Asks for a username and password. `done` runs only when the user chose to log in.
-    func askLogin(username: String, done: @escaping @MainActor (String, String) -> Void)
+    /// Asks for a username and password, or to use the app on this computer alone. `done` runs only
+    /// when the user chose to log in, `useHere` only when they chose this computer alone.
+    func askLogin(username: String, done: @escaping @MainActor (String, String) -> Void, useHere: @escaping @MainActor () -> Void)
     func watchSleep(willSleep: @escaping @MainActor () -> Void, didWake: @escaping @MainActor () -> Void)
     /// On macOS, a Dock app while the dashboard is open and no cover is up; otherwise a menu bar app.
     func showInDock(_ shown: Bool)

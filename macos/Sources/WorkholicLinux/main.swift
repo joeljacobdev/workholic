@@ -44,7 +44,7 @@ final class LinuxApp {
         }
         model.start()
         rebuildMenu()
-        if !model.signedIn { model.promptLogin() }
+        if !model.signedIn, !model.usesHereOnly { model.promptLogin() }
     }
 
     private func quit() {
