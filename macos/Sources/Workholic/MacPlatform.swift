@@ -19,7 +19,8 @@ func macPlatform() -> Platform {
         dimming: backlight,
         power: PowerAssertion(),
         breakPower: PowerAssertion(),
-        shutdownWarning: ShutdownWarning()
+        shutdownWarning: ShutdownWarning(),
+        localSettings: LocalSettingsWindow()
     )
 }
 

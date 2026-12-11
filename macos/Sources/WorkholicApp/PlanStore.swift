@@ -43,11 +43,41 @@ enum PlanStore {
         }
     }
 
-    static func clear(defaults: UserDefaults = LocalMachine.defaults) {
-        for key in [planKey, updatedAtKey, passKey] + oldKeys {
-            defaults.removeObject(forKey: key)
-        }
+    /// This computer's own plan, logged out. With no version, the next login fetches the account's, which replaces it.
+    static func saveLocal(_ plan: AccountPlan, defaults: UserDefaults = LocalMachine.defaults) {
+        if let data = try? JSONEncoder().encode(plan) { defaults.set(data, forKey: planKey) }
+        defaults.removeObject(forKey: updatedAtKey)
     }
+
+    /// The daily limit as last heard from the account, or as set on this computer logged out. Nil is no limit.
+    static func limitMs(defaults: UserDefaults = LocalMachine.defaults) -> Int64? {
+        (defaults.object(forKey: limitKey) as? NSNumber)?.int64Value
+    }
+
+    static func saveLimit(_ ms: Int64?, defaults: UserDefaults = LocalMachine.defaults) {
+        if let ms { defaults.set(NSNumber(value: ms), forKey: limitKey) } else { defaults.removeObject(forKey: limitKey) }
+    }
+
+    /// Today's total across every device as the account last merged it, so a restart without the
+    /// server still knows it. Only the same day's is read back.
+    static func syncedTotalMs(day: String, defaults: UserDefaults = LocalMachine.defaults) -> Int64? {
+        guard defaults.string(forKey: syncedDayKey) == day else { return nil }
+        return (defaults.object(forKey: syncedTotalKey) as? NSNumber)?.int64Value
+    }
+
+    static func saveSyncedTotal(_ ms: Int64?, day: String, defaults: UserDefaults = LocalMachine.defaults) {
+        guard let ms else {
+            defaults.removeObject(forKey: syncedTotalKey)
+            defaults.removeObject(forKey: syncedDayKey)
+            return
+        }
+        defaults.set(NSNumber(value: ms), forKey: syncedTotalKey)
+        defaults.set(day, forKey: syncedDayKey)
+    }
+
+    private static let limitKey = "dailyLimitMs"
+    private static let syncedTotalKey = "syncedCreditedMs"
+    private static let syncedDayKey = "syncedCreditedDay"
 
     static func dropOldKeys(defaults: UserDefaults = LocalMachine.defaults) {
         for key in oldKeys {

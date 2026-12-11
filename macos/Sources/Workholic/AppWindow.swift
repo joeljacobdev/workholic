@@ -100,6 +100,9 @@ final class AppWindow: NSObject, NSWindowDelegate, WKScriptMessageHandler, WKNav
         case "logOut": request = .logOut
         case "saved": request = .saved
         case "pauseLocks": request = .pauseLocks(value as? Bool ?? false)
+        case "pauseWait":
+            guard let seconds = (value as? NSNumber)?.intValue else { return }
+            request = .pauseWait(seconds)
         default: return
         }
         onRequest?(request)

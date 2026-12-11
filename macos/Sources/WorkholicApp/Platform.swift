@@ -1,4 +1,5 @@
 import Foundation
+import WorkholicCore
 
 /// What `AppModel` asks of the computer it runs on. Each system supplies these: AppKit on macOS,
 /// the GNOME Shell extension and system commands on Linux. Narrowed to what the model calls.
@@ -14,6 +15,8 @@ package struct Platform {
     package var power: any KeepingAwake
     package var breakPower: any KeepingAwake
     package var shutdownWarning: any ShutdownWarningShowing
+    /// Settings on the computer itself while logged out. Nil asks for a login instead.
+    package var localSettings: (any LocalSettingsShowing)?
 
     package init(
         system: any SystemHooks,
@@ -24,8 +27,10 @@ package struct Platform {
         dimming: any Dimming,
         power: any KeepingAwake,
         breakPower: any KeepingAwake,
-        shutdownWarning: any ShutdownWarningShowing
+        shutdownWarning: any ShutdownWarningShowing,
+        localSettings: (any LocalSettingsShowing)? = nil
     ) {
+        self.localSettings = localSettings
         self.system = system
         self.breakCover = breakCover
         self.pauseCover = pauseCover
@@ -114,6 +119,14 @@ package struct CoverFace: Equatable {
     package var peek: String
     package var unpause: String
 
+    package init(title: String, note: String, elapsed: String, peek: String, unpause: String) {
+        self.title = title
+        self.note = note
+        self.elapsed = elapsed
+        self.peek = peek
+        self.unpause = unpause
+    }
+
     package static func pause(locked: Bool, device: String = LocalMachine.word) -> CoverFace {
         CoverFace(
             title: "Paused",
@@ -135,6 +148,36 @@ package enum WindowRequest {
     case saved
     /// Unpausing asks for this Mac's password.
     case pauseLocks(Bool)
+    /// Seconds the Pause screen's buttons stay greyed after it goes up.
+    case pauseWait(Int)
+}
+
+/// What the logged-out Settings window edits. All of it lives on this computer.
+package struct LocalSettingsValues: Equatable {
+    /// Nil is no daily limit.
+    package var limitMs: Int64?
+    package var shutdown: AccountPlan.MacShutdown
+    package var pauseLocks: Bool
+    package var pauseWaitSeconds: Int
+    package var openAtLogin: Bool
+
+    package init(limitMs: Int64?, shutdown: AccountPlan.MacShutdown, pauseLocks: Bool, pauseWaitSeconds: Int, openAtLogin: Bool) {
+        self.limitMs = limitMs
+        self.shutdown = shutdown
+        self.pauseLocks = pauseLocks
+        self.pauseWaitSeconds = pauseWaitSeconds
+        self.openAtLogin = openAtLogin
+    }
+}
+
+/// Settings while logged out, when there is no account page.
+@MainActor
+package protocol LocalSettingsShowing: AnyObject {
+    /// Returns why the values cannot be saved, or nil once saved.
+    var onSave: ((LocalSettingsValues) -> String?)? { get set }
+    var onBreakSettings: (() -> Void)? { get set }
+    func show(_ values: LocalSettingsValues)
+    func close()
 }
 
 /// The system did not take the shutdown request.
@@ -195,10 +238,19 @@ package protocol PauseCovering: AnyObject {
     var onCancelPassword: (() -> Void)? { get set }
     var isAskingPassword: Bool { get }
     func show(since: Date, locked: Bool, face: CoverFace?)
+    /// The same, with the buttons greyed for `waitSeconds` each time the cover goes up anew.
+    func show(since: Date, locked: Bool, face: CoverFace?, waitSeconds: Int)
     func hide()
     func askPassword(caption: String)
     func passwordWrong()
     func endPasswordPrompt()
+}
+
+extension PauseCovering {
+    /// A cover that cannot grey its buttons yet (Linux) shows them at once.
+    package func show(since: Date, locked: Bool, face: CoverFace?, waitSeconds: Int) {
+        show(since: since, locked: locked, face: face)
+    }
 }
 
 @MainActor

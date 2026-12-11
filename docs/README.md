@@ -135,6 +135,9 @@ and `public/js/breaks.js`.
   window and lets other apps come forward. The cost is no Touch ID. **Not the macOS lock screen**: it
   cannot show the cover and brings its own sleep timers. The lock only guards the keyboard; whoever can
   end the app another way (SSH) gets past it.
+- **Pause buttons wait** (each Mac's setting, 30 s unless changed, 0–3600): Unpause and "Unpause for 5
+  minutes" are greyed with the seconds left ("Unpause in 25 s") each time the Pause screen goes up, so there
+  is a moment to stop and think. Only Pause, not the plan's cover or breaks; not on Linux yet.
 
 ## Your day: time blocks
 
@@ -171,7 +174,13 @@ Rules in `WorkholicCore/ScheduledShutdown.swift`, app side in `AppModel.checkSch
   **Only a name is stored, never code**: the account cannot send a computer something to run.
 - **Never by surprise**: anything unclear (bad plan, failed script, unknown total) means no shutdown;
   it fires only if the app saw it "not yet due" earlier that day, so starting a computer late does not
-  shut it down; a call holds it; a 60 s warning with Cancel comes first; once warned the day is done.
+  shut it down; a call holds it; a 60 s warning comes first; once warned the day is done.
+- **The warning on a Mac is a black cover** (`ShutdownWarning.swift`, the pause screen with other words)
+  on every display, above the break and pause covers: "Shutting down", the seconds left, Shut Down Now,
+  and Keep working, which asks for the Mac password in the cover (a Mac with no password record does not
+  ask). App switching, Force Quit, Hide, Quit and logging out are blocked while it is up; the screen is not
+  dimmed. A break on the screen ends; the pause and plan covers step aside and come back on Keep working.
+  Linux still shows its dialog with Cancel.
 - Shut down now (`public/js/devices.js`, `worker/src/shutdown.ts`): one or several computers, all or none.
   The order waits on the server until the computer picks it up. **Only a login session can ask or
   cancel**, never a device token, so a token taken from one computer cannot shut down another. The
@@ -186,7 +195,12 @@ Rules in `WorkholicCore/ScheduledShutdown.swift`, app side in `AppModel.checkSch
 - A computer gets settings with its order check (`GET /v1/devices/{id}/commands`): every minute when nobody
   is at it, every 5 min while someone is, and at once (at most every 15 s) when its menu or window opens
   or it wakes. The plan and break list are sent only when changed. The computer keeps the last plan it
-  heard, so it works offline.
+  heard, the last daily limit and today's merged total, so it works offline and through a restart.
+- **Logged out, the computer works on its own.** Log Out keeps the plan and limit, with this computer's own
+  shutdown as the one for all; only other devices' time for today goes. On a Mac, Settings… then opens a
+  window on the Mac (`LocalSettings.swift`): daily limit, shutdown (off, at a time, at the plan's end, with
+  a script), Pause lock, Pause buttons wait, open at login, and Break settings…; nothing is stored until
+  Save. The dashboard still asks for a login. Logging in fetches the account's plan, which replaces it.
 - A computer marks itself seen at most every 5 min (`SEEN_EVERY_MS`), so the minute check is not a write
   each minute; the Devices page says "on now" within 7 min of that.
 

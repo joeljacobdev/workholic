@@ -1,108 +1,90 @@
 import AppKit
 import Foundation
+import WorkholicApp
 
-/// A small window over everything, covers included: the Mac shuts down when the count reaches zero
-/// unless Cancel is pressed. Esc and Return both cancel, so a stray key never shuts down early.
+/// The scheduled shutdown's last minute: a black cover on every display, above the break and pause
+/// covers, saying "Shutting down" with the seconds left. Shut Down Now goes at once; Keep working asks
+/// for the Mac password in the cover and then cancels for today. A Mac with no password record to
+/// check does not ask. While it is up the cover is locked: no app switching, Force Quit, Hide or
+/// logging out. It is not dimmed, so it can be read.
 @MainActor
 final class ShutdownWarning: NSObject {
     var onCancel: (() -> Void)?
     var onShutDown: (() -> Void)?
-    private var panel: NSPanel?
+    private let cover = PauseOverlay(level: NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1))
     private var timer: Timer?
-    private var remaining = 0
-    private let countLabel = NSTextField(labelWithString: "")
+    /// Keep working was pressed and the password is asked or being checked.
+    private var asking = false
+    private var checking = false
 
-    var isVisible: Bool { panel != nil }
+    var isVisible: Bool { timer != nil }
+
+    override init() {
+        super.init()
+        cover.onPeek = { [weak self] in self?.shutDownNow() }
+        cover.onUnpause = { [weak self] in self?.askToKeepWorking() }
+        cover.onPassword = { [weak self] secret in self?.check(secret) }
+        cover.onCancelPassword = { [weak self] in
+            self?.asking = false
+            self?.cover.endPasswordPrompt()
+        }
+    }
 
     func show(seconds: Int, reason: String) {
-        guard panel == nil else { return }
-        remaining = seconds
-        let panel = WarningPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 380, height: 150),
-            styleMask: [.titled],
-            backing: .buffered,
-            defer: false
-        )
-        panel.title = "Scheduled shutdown"
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.isReleasedWhenClosed = false
-        panel.hidesOnDeactivate = false
-        panel.onEscape = { [weak self] in self?.cancelPressed() }
-
-        countLabel.font = .systemFont(ofSize: 17, weight: .semibold)
-        let detail = NSTextField(wrappingLabelWithString: "\(reason) Unsaved work in open apps can stop it.")
-        detail.font = .systemFont(ofSize: 12)
-        detail.textColor = .secondaryLabelColor
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelPressed))
-        cancel.keyEquivalent = "\r"
-        let now = NSButton(title: "Shut Down Now", target: self, action: #selector(shutDownPressed))
-        let buttons = NSStackView(views: [now, cancel])
-        let stack = NSStackView(views: [countLabel, detail, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 20, bottom: 16, right: 20)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let content = NSView()
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: content.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            detail.widthAnchor.constraint(equalToConstant: 340),
-        ])
-        panel.contentView = content
-        panel.center()
-        self.panel = panel
-        render()
-        NSApp.activate(ignoringOtherApps: true)
-        panel.makeKeyAndOrderFront(nil)
-
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.second() }
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: TimeInterval(seconds), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.shutDownNow() }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        cover.showCountdown(
+            face: CoverFace(
+                title: "Shutting down",
+                note: "\(reason) Keep working asks for your Mac password.",
+                elapsed: "Shuts down in",
+                peek: "Shut Down Now",
+                unpause: "Keep working"
+            ),
+            deadline: Date().addingTimeInterval(TimeInterval(seconds))
+        )
     }
 
-    @objc private func cancelPressed() {
+    private func askToKeepWorking() {
+        guard MacPassword.canCheck() else { return keepWorking() }
+        asking = true
+        cover.askPassword(caption: "Enter your Mac password to keep working")
+    }
+
+    private func check(_ secret: String) {
+        guard asking, !checking else { return }
+        checking = true
+        Task { @MainActor [weak self] in
+            let ok = await MacPassword.check(secret)
+            guard let self else { return }
+            self.checking = false
+            // The count may have run out, or the ask been cancelled, while checking.
+            guard self.asking, self.isVisible, self.cover.isAskingPassword else { return }
+            guard ok else { return self.cover.passwordWrong() }
+            self.keepWorking()
+        }
+    }
+
+    /// The cover is down before the model hears, so it can put its own cover back.
+    private func keepWorking() {
         close()
         onCancel?()
     }
 
-    @objc private func shutDownPressed() {
+    private func shutDownNow() {
+        guard isVisible else { return }
         close()
         onShutDown?()
-    }
-
-    private func second() {
-        remaining -= 1
-        if remaining <= 0 {
-            shutDownPressed()
-        } else {
-            render()
-        }
-    }
-
-    private func render() {
-        countLabel.stringValue = "This Mac shuts down in \(remaining) s"
     }
 
     private func close() {
         timer?.invalidate()
         timer = nil
-        panel?.orderOut(nil)
-        panel = nil
+        asking = false
+        cover.hide()
     }
-}
-
-/// A panel with no close button still gets Esc as `cancelOperation`.
-private final class WarningPanel: NSPanel {
-    var onEscape: (() -> Void)?
-
-    override var canBecomeKey: Bool { true }
-
-    override func cancelOperation(_ sender: Any?) { onEscape?() }
 }

@@ -257,3 +257,27 @@ public func plannerCovers(_ plan: AccountPlan, today: AccountPlan.DatedBlocks, m
 public func plannedMinutes(_ blocks: [[Int]]) -> Int {
     blocks.reduce(0) { $0 + $1[1] - $1[0] }
 }
+
+/// The plan a computer keeps when it logs out: everything as it was, with this computer's own
+/// shutdown as the one for all. The other computers' entries are no business of one on its own.
+public func localPlan(from plan: AccountPlan, deviceId: String?) -> AccountPlan {
+    let own = plan.shutdownFor(deviceId: deviceId)
+    var local = plan
+    local.scope = .all
+    local.each = [:]
+    local.shutdown = own.shutdown
+    local.at = own.at
+    local.delayMinutes = own.delayMinutes
+    local.command = own.command
+    return local
+}
+
+/// The most a cover's buttons can be made to wait, so a typo cannot keep Unpause dead for days.
+public let longestButtonWaitSeconds = 3600
+
+/// Seconds until the buttons of a cover shown at `shownAt` work, never below zero.
+public func waitSecondsLeft(shownAt: Date, waitSeconds: Int, now: Date) -> Int {
+    let wait = min(max(waitSeconds, 0), longestButtonWaitSeconds)
+    let left = Double(wait) - now.timeIntervalSince(shownAt)
+    return left <= 0 ? 0 : Int(left.rounded(.up))
+}

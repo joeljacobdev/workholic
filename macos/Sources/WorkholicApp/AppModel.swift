@@ -22,8 +22,20 @@ package final class AppModel {
     private(set) var problem: String?
     private(set) var reminder = ReminderState()
     private(set) var onCall = false
-    private var ceilingMs: Int64?
-    private var syncedCreditedMs: Int64?
+    /// Kept on this computer, so a restart without the server, or logged out, still has the limit.
+    private var ceilingMs: Int64? = PlanStore.limitMs() {
+        didSet { if ceilingMs != oldValue { PlanStore.saveLimit(ceilingMs) } }
+    }
+    /// Today's total across every device as the account last merged it, with the day it is for.
+    private var synced: (day: String, ms: Int64)? = PlanStore.syncedTotalMs(day: civilDay(Date())).map { (civilDay(Date()), $0) } {
+        didSet { PlanStore.saveSyncedTotal(synced?.ms, day: synced?.day ?? "") }
+    }
+
+    /// The account's total for the day of `now`, or nil when it has not been heard that day.
+    private func syncedTotal(_ now: Date = Date()) -> Int64? {
+        guard let synced, synced.day == civilDay(now) else { return nil }
+        return synced.ms
+    }
     private var plan = BreakPlan.load()
     private var reminderConfig = ReminderConfig()
     private let overlay: any BreakCovering
@@ -55,6 +67,7 @@ package final class AppModel {
     /// A password is being checked; typing meanwhile waits for the answer.
     private var checkingPassword = false
     private static let pauseLocksKey = "pauseNeedsPassword"
+    private static let pauseWaitKey = "pauseButtonsWaitSeconds"
     private let power: any KeepingAwake
     /// Keeps the display on while a break covers it, so the break is a dark screen, not a sleeping one.
     private let breakPower: any KeepingAwake
@@ -68,6 +81,8 @@ package final class AppModel {
     /// Where today's scheduled shutdown stands. Only the done day outlives a restart.
     private var shutdownWatch = ShutdownWatch(doneDay: LocalMachine.defaults.string(forKey: AppModel.shutdownDoneKey))
     private let shutdownWarning: any ShutdownWarningShowing
+    /// Settings on this computer while logged out. Nil where the system has none (Linux, for now).
+    private let localSettings: (any LocalSettingsShowing)?
     /// When today's limit was crossed, for a shutdown set to come a delay after it.
     private var limitCrossing = LimitCrossing()
     /// The command's last run. `time` is nil when it failed or printed no time.
@@ -107,6 +122,7 @@ package final class AppModel {
         power = platform.power
         breakPower = platform.breakPower
         shutdownWarning = platform.shutdownWarning
+        localSettings = platform.localSettings
         scheduledHandled = LocalMachine.defaults.dictionary(forKey: Self.scheduledHandledKey) as? [String: String] ?? [:]
         reminderConfig.breakAfterMs = plan.breakAfterMs
         editor.onSave = { [weak self] saved in self?.replacePlan(saved) }
@@ -129,7 +145,12 @@ package final class AppModel {
         PlanStore.dropOldKeys()
         shutdownRule = todayShutdownRule(now: Date())
         appWindow.onRequest = { [weak self] request in self?.handle(request) }
-        shutdownWarning.onCancel = { [weak self] in self?.noteShutdown("Scheduled shutdown cancelled for today.") }
+        localSettings?.onSave = { [weak self] values in self?.saveLocal(values) }
+        localSettings?.onBreakSettings = { [weak self] in self?.editBreaks() }
+        shutdownWarning.onCancel = { [weak self] in
+            self?.putBackCoverAfterWarning()
+            self?.noteShutdown("Scheduled shutdown cancelled for today.")
+        }
         shutdownWarning.onShutDown = { [weak self] in self?.runScheduledShutdown() }
         store.setBootId(system.bootId())
         store.closeOpenAtLaunch()
@@ -184,7 +205,7 @@ package final class AppModel {
         let local = store.attendedMs(dayStart: range.start, dayEnd: range.end)
         let day = today(now)
         let ceiling = limitApplies(day) ? ceilingMs : Int64(plannedMinutes(day.blocks)) * 60_000
-        return (max(syncedCreditedMs ?? 0, local), ceiling)
+        return (max(syncedTotal(now) ?? 0, local), ceiling)
     }
 
     /// Today in the plan on this computer's calendar: its blocks, none when it is no block date, and what they mean.
@@ -238,30 +259,65 @@ package final class AppModel {
         defaults.removeObject(forKey: Self.breaksDirtyKey)
         defaults.removeObject(forKey: Self.breaksSyncedAtKey)
         defaults.removeObject(forKey: Self.breaksEditedAtKey)
-        PlanStore.clear()
-        accountPlan = AccountPlan()
+        // The computer carries on alone with the plan and limit it had, this computer's own shutdown
+        // as the one for all. The next login fetches the account's plan, which replaces this one.
+        accountPlan = localPlan(from: accountPlan, deviceId: deviceId)
+        PlanStore.saveLocal(accountPlan)
         accountPlanAt = nil
-        plannerPass = nil
-        lowerPlanCover()
-        shutdownRule = nil
-        shutdownWatch = shutdownRuleChanged(shutdownWatch)
-        ceilingMs = nil
-        syncedCreditedMs = nil
+        // Logged out only this computer counts.
+        synced = nil
         problem = nil
         appWindow.close()
         onChange?()
     }
 
-    /// The dashboard or settings window. Logged out, it asks for a login first.
+    /// The dashboard or settings window. Logged out, Settings is this computer's own window where it has
+    /// one, and the dashboard, the account's view of every device, asks for a login first.
     package func openWindow(tab: String) {
         // It would open behind the cover and put the app back in the Dock, where it cannot cover full-screen apps.
         guard !coverIsUp else { return }
+        if !signedIn, tab == "settings", let localSettings {
+            localSettings.show(localValues)
+            return
+        }
         guard let token = TokenStore.get("session") else {
             promptLogin { [weak self] in self?.openWindow(tab: tab) }
             return
         }
         appWindow.show(tab: tab, token: token, state: macState)
         checkSoon()
+    }
+
+    private var localValues: LocalSettingsValues {
+        LocalSettingsValues(
+            limitMs: ceilingMs,
+            shutdown: accountPlan.shutdownFor(deviceId: deviceId),
+            pauseLocks: pauseLocks,
+            pauseWaitSeconds: pauseWaitSeconds,
+            openAtLogin: system.openAtLogin
+        )
+    }
+
+    /// Logged out, the plan and limit are this computer's own. A changed shutdown arms anew on the next
+    /// tick, so a time already past does not shut down today. Returns why it was not saved, or nil.
+    private func saveLocal(_ values: LocalSettingsValues) -> String? {
+        guard !signedIn else { return "Logged in, these are set in your account's Settings." }
+        var next = accountPlan
+        next.scope = .all
+        next.each = [:]
+        next.shutdown = values.shutdown.shutdown
+        next.at = values.shutdown.at
+        next.delayMinutes = values.shutdown.delayMinutes
+        next.command = values.shutdown.command
+        guard validAccountPlan(next) else { return "These shutdown settings do not read. Check the time and the script name." }
+        accountPlan = next
+        PlanStore.saveLocal(next)
+        ceilingMs = values.limitMs
+        defaults.set(values.pauseLocks, forKey: Self.pauseLocksKey)
+        pauseWaitSeconds = values.pauseWaitSeconds
+        if values.openAtLogin != system.openAtLogin { system.setOpenAtLogin(values.openAtLogin) }
+        tick()
+        return nil
     }
 
     /// What the page's "This Mac" panel shows. These settings live on this Mac, not in the account.
@@ -271,6 +327,7 @@ package final class AppModel {
             "openAtLogin": system.openAtLogin,
             "openAtLoginNeedsApproval": system.openAtLoginNeedsApproval,
             "pauseLocks": pauseLocks,
+            "pauseWait": pauseWaitSeconds,
             "deviceId": deviceId,
         ]
     }
@@ -286,6 +343,8 @@ package final class AppModel {
             pullSettingsNow()
         case .pauseLocks(let on):
             setPauseLocks(on)
+        case .pauseWait(let seconds):
+            pauseWaitSeconds = seconds
         }
         appWindow.update(state: macState)
     }
@@ -414,7 +473,7 @@ package final class AppModel {
             lowerPlanCover()
             return
         }
-        guard !planCovering, !covering, !onCall, !isPaused, !shuttingDown else { return }
+        guard !planCovering, !covering, !onCall, !isPaused, !shuttingDown, !shutdownWarning.isVisible else { return }
         store.seal()
         planCoverSince = now
         fitActivationPolicy()
@@ -484,11 +543,18 @@ package final class AppModel {
     /// The pause cover is locked with this computer's password. Set from the Settings window.
     package var pauseLocks: Bool { defaults.bool(forKey: Self.pauseLocksKey) }
 
-    /// A locked pause cover is up, so quitting the app must not take it down.
-    package var blocksQuit: Bool { pauseCovering && pauseLocks }
+    /// A locked pause cover is up, so quitting the app must not take it down. Nor the shutdown warning:
+    /// quitting would be a way around its password.
+    package var blocksQuit: Bool { (pauseCovering && pauseLocks) || shutdownWarning.isVisible }
+
+    /// How long the Pause screen's buttons stay greyed after it goes up. Set on this computer; 30 seconds unless changed.
+    package var pauseWaitSeconds: Int {
+        get { (defaults.object(forKey: Self.pauseWaitKey) as? NSNumber)?.intValue ?? 30 }
+        set { defaults.set(min(max(newValue, 0), longestButtonWaitSeconds), forKey: Self.pauseWaitKey) }
+    }
 
     /// A break or the pause cover is on the screen. Hiding the app would take it down and leave only the dimmed backlight.
-    package var coverIsUp: Bool { covering || pauseCovering || planCovering }
+    package var coverIsUp: Bool { covering || pauseCovering || planCovering || shutdownWarning.isVisible }
 
     enum Unlocked: Sendable { case unpause, peek, planUnlock }
 
@@ -579,8 +645,21 @@ package final class AppModel {
         }
         // pauseCovering is already true here, so this steps out of the Dock before the cover goes up.
         fitActivationPolicy()
-        pauseOverlay.show(since: since, locked: pauseLocks, face: nil)
+        // Under the shutdown warning the pause waits; "Keep working" puts it back.
+        if !shutdownWarning.isVisible {
+            pauseOverlay.show(since: since, locked: pauseLocks, face: nil, waitSeconds: pauseWaitSeconds)
+        }
         onChange?()
+    }
+
+    /// The pause or plan cover goes back up after the shutdown warning that stood over it is gone.
+    private func putBackCoverAfterWarning() {
+        if pauseCovering {
+            coverForPause()
+        } else if let since = planCoverSince {
+            pauseOverlay.show(since: since, locked: false, face: planFace(now: Date()))
+        }
+        fitActivationPolicy()
     }
 
     package func toggleBreaks() {
@@ -876,7 +955,7 @@ package final class AppModel {
         overtimeInCharge = over && plan.overtimeAfterMs > 0
         // The first past-the-limit pause comes as the limit is crossed, the rest every few minutes after.
         // Signed in, the total is not known until the first sync, and a low local count is not "under".
-        if !signedIn || syncedCreditedMs != nil {
+        if !signedIn || syncedTotal(now) != nil {
             let crossing = limitCrossingStep(overtimeCrossing, day: civilDay(now), over: over, now: now)
             if crossing.crossedAt != nil, overtimeCrossing.crossedAt == nil, reminder.extraDue == nil, let due = plan.overtimeDue {
                 reminder.extraDue = due
@@ -937,7 +1016,7 @@ package final class AppModel {
             }
             // Signed in, other devices count. Until the first sync that total is not known, and
             // arming on a low local count could shut down right after launch.
-            if signedIn, syncedCreditedMs == nil {
+            if signedIn, syncedTotal(now) == nil {
                 shutdownNote = "Scheduled shutdown waits for today's total."
                 return
             }
@@ -1016,12 +1095,22 @@ package final class AppModel {
         shutdownWatch.doneDay = day
         defaults.set(day, forKey: Self.shutdownDoneKey)
         shutdownNote = "Scheduled shutdown in 60 seconds."
+        // The computer is going off, so a break on the screen ends; the pause or plan cover steps aside
+        // for the warning and comes back if it is cancelled.
+        if reminder.activeBreak != nil {
+            reminder = skipBreak(state: reminder)
+        }
+        endBreak()
+        pendingUnlock = nil
+        pauseOverlay.hide()
         shutdownWarning.show(seconds: 60, reason: reason)
+        fitActivationPolicy()
     }
 
     private func runScheduledShutdown() {
         // A call that started during the countdown wins.
         if system.callInProgress() {
+            putBackCoverAfterWarning()
             noteShutdown("Scheduled shutdown skipped today: a call was going.")
             return
         }
@@ -1058,7 +1147,7 @@ package final class AppModel {
         guard plan.overtimeAfterMs > 0, let ceiling = committedMs(now: now) else { return false }
         let range = dayRange(now)
         let local = store.attendedMs(dayStart: range.start, dayEnd: range.end)
-        return max(local, syncedCreditedMs ?? 0) >= ceiling
+        return max(local, syncedTotal(now) ?? 0) >= ceiling
     }
 
     /// A scheduled entry whose window is open now shows what is left of it. It does not open over
@@ -1104,6 +1193,8 @@ package final class AppModel {
                 displayName: system.deviceName
             )
             TokenStore.set("device", enrolled.deviceToken)
+            // Logged in, the account's Settings take over from this computer's own.
+            localSettings?.close()
             problem = nil
             await sync()
         } catch {
@@ -1131,7 +1222,7 @@ package final class AppModel {
             let stats = try await api.stats(token: session)
             if let today = stats.days.first {
                 ceilingMs = today.ceilingMs
-                syncedCreditedMs = today.creditedMs
+                synced = (civilDay(Date()), today.creditedMs)
             }
             problem = breakNote
         } catch {

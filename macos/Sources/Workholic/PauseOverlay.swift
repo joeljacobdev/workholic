@@ -1,6 +1,7 @@
 import AppKit
 import QuartzCore
 import WorkholicApp
+import WorkholicCore
 
 /// A black cover on every display while the user is away and an agent works.
 /// It is built to cost little: dim text, one slow dot that the window server animates at a low
@@ -40,8 +41,18 @@ final class PauseOverlay: NSObject {
     /// Which window's button asked, so that screen's field gets the typing.
     private var promptScreen = 0
     private var minuteTimer: Timer?
+    /// Runs each second while the buttons wait or a countdown shows.
+    private var secondTimer: Timer?
     private var since = Date()
     private var locked = false
+    /// When the cover last went up anew, for the buttons' wait.
+    private var shownAt = Date()
+    /// How long the buttons stay greyed after the cover goes up, so there is a moment to stop and think.
+    private var waitSeconds = 0
+    /// Set for a countdown cover: the label counts down to it instead of up from `since`.
+    private var deadline: Date?
+    /// The level the windows sit at. The shutdown warning's cover sits above the break and pause covers.
+    private let level: NSWindow.Level
     /// The cover is meant to be on screen: set by `show`, cleared by `hide`.
     private var up = false
     private var prompting = false
@@ -66,7 +77,8 @@ final class PauseOverlay: NSObject {
     var isAskingPassword: Bool { up && prompting }
 
     /// A display that comes or goes, or a Space change, would otherwise leave part of the screen uncovered.
-    override init() {
+    init(level: NSWindow.Level = .screenSaver) {
+        self.level = level
         super.init()
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged),
@@ -79,19 +91,36 @@ final class PauseOverlay: NSObject {
     }
 
     func show(since: Date, locked: Bool, face: Face? = nil) {
+        show(since: since, locked: locked, face: face, waitSeconds: 0)
+    }
+
+    /// `waitSeconds` greys the buttons for that long each time the cover goes up anew.
+    func show(since: Date, locked: Bool, face: Face?, waitSeconds: Int) {
+        show(face: face ?? .pause(locked: locked), since: since, locked: locked, waitSeconds: waitSeconds, deadline: nil)
+    }
+
+    /// A locked cover that counts down to `deadline`, such as the shutdown warning's.
+    func showCountdown(face: Face, deadline: Date) {
+        show(face: face, since: Date(), locked: true, waitSeconds: 0, deadline: deadline)
+    }
+
+    private func show(face: Face, since: Date, locked: Bool, waitSeconds: Int, deadline: Date?) {
         self.since = since
         self.locked = locked
-        self.face = face ?? .pause(locked: locked)
+        self.face = face
+        self.deadline = deadline
         // A pause going up anew starts dark, even if the last one was woken a moment ago.
         if !up {
             lastInput = .distantPast
             prompting = false
+            shownAt = Date()
+            self.waitSeconds = waitSeconds
         }
         up = true
         if NSApp.isHidden { NSApp.unhide(nil) }
         layout()
         for window in windows {
-            window.level = .screenSaver
+            window.level = level
             window.orderFrontRegardless()
         }
         refreshElapsed()
@@ -101,12 +130,7 @@ final class PauseOverlay: NSObject {
         for field in titles {
             field.stringValue = self.face.title
         }
-        for button in peekButtons {
-            setTitle(button, self.face.peek, outlined: true)
-        }
-        for button in unpauseButtons {
-            setTitle(button, self.face.unpause, outlined: false)
-        }
+        refreshButtons()
         // The screen goes dark once the cover is seen to be on every display.
         checkSoon()
         input.start { [weak self] in self?.wake() }
@@ -125,6 +149,7 @@ final class PauseOverlay: NSObject {
         timer.tolerance = 15
         RunLoop.main.add(timer, forMode: .common)
         minuteTimer = timer
+        startSecondsIfNeeded()
         guardTimer?.invalidate()
         let check = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkCover() }
@@ -174,6 +199,8 @@ final class PauseOverlay: NSObject {
     func hide() {
         minuteTimer?.invalidate()
         minuteTimer = nil
+        secondTimer?.invalidate()
+        secondTimer = nil
         guardTimer?.invalidate()
         guardTimer = nil
         for dot in dots {
@@ -302,24 +329,69 @@ final class PauseOverlay: NSObject {
     /// Shows the cover again. `rebuilding` makes new windows, which open on the desktop now showing.
     private func reshow(rebuilding: Bool = false) {
         rebuildNext = rebuilding
-        show(since: since, locked: locked, face: face)
+        show(face: face, since: since, locked: locked, waitSeconds: waitSeconds, deadline: deadline)
     }
 
     @objc private func unpause(_ sender: NSControl) {
+        guard buttonsWaitLeft == 0 else { return }
         promptScreen = sender.window.flatMap { windows.firstIndex(of: $0) } ?? 0
         onUnpause?()
     }
 
     @objc private func peek(_ sender: NSControl) {
+        guard buttonsWaitLeft == 0 else { return }
         promptScreen = sender.window.flatMap { windows.firstIndex(of: $0) } ?? 0
         onPeek?()
     }
 
+    private var buttonsWaitLeft: Int {
+        waitSecondsLeft(shownAt: shownAt, waitSeconds: waitSeconds, now: Date())
+    }
+
     private func refreshElapsed() {
-        let text = "\(face.elapsed) \(formatDuration(Int64(Date().timeIntervalSince(since) * 1000)))"
+        let text: String
+        if let deadline {
+            text = "\(face.elapsed) \(max(0, Int(deadline.timeIntervalSinceNow.rounded(.up)))) s"
+        } else {
+            text = "\(face.elapsed) \(formatDuration(Int64(Date().timeIntervalSince(since) * 1000)))"
+        }
         for label in elapsedLabels {
             label.stringValue = text
         }
+    }
+
+    /// While the wait runs the buttons are greyed and say how long is left: "Unpause in 25 s".
+    private func refreshButtons() {
+        let left = buttonsWaitLeft
+        let suffix = left > 0 ? " in \(left) s" : ""
+        for button in peekButtons {
+            setTitle(button, face.peek + suffix, outlined: true, waiting: left > 0)
+            button.isEnabled = left == 0
+        }
+        for button in unpauseButtons {
+            setTitle(button, face.unpause + suffix, outlined: false, waiting: left > 0)
+            button.isEnabled = left == 0
+        }
+    }
+
+    /// A second's tick only while something on the cover changes by the second.
+    private func startSecondsIfNeeded() {
+        secondTimer?.invalidate()
+        secondTimer = nil
+        guard deadline != nil || buttonsWaitLeft > 0 else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.deadline != nil { self.refreshElapsed() }
+                self.refreshButtons()
+                if self.deadline == nil, self.buttonsWaitLeft == 0 {
+                    self.secondTimer?.invalidate()
+                    self.secondTimer = nil
+                }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        secondTimer = timer
     }
 
     private func breathe(_ dot: CALayer) {
@@ -462,11 +534,12 @@ final class PauseOverlay: NSObject {
         return button
     }
 
-    private func setTitle(_ button: NSButton, _ title: String, outlined: Bool) {
+    private func setTitle(_ button: NSButton, _ title: String, outlined: Bool, waiting: Bool = false) {
+        let white: CGFloat = waiting ? 0.25 : (outlined ? 0.7 : 0.45)
         button.attributedTitle = NSAttributedString(
             string: title,
             attributes: [
-                .foregroundColor: NSColor(calibratedWhite: outlined ? 0.7 : 0.45, alpha: 1),
+                .foregroundColor: NSColor(calibratedWhite: white, alpha: 1),
                 .font: NSFont.systemFont(ofSize: 15, weight: outlined ? .medium : .regular),
             ]
         )
